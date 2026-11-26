@@ -1,0 +1,13 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "fuckmesh",
+	"compatibility_date": "2026-11-01",
+	"assets": {
+		"directory": "./build",
+		"not_found_handling": "single-page-application"
+	},
+	// The custom domain fuckmesh.starforgefoundry.com is managed in Tofu (starforge/infra), not here.
+	// Pull request previews are served from workers.dev.
+	"workers_dev": true,
+	"preview_urls": true
+}

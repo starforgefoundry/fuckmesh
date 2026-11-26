@@ -1,0 +1,33 @@
+node_modules
+
+# Build output
+/.svelte-kit
+/build
+.output
+.wrangler
+.cloudflare
+coverage
+
+# Native build; src/lib/wasm/mesh.{js,wasm} are committed so CI needs no emsdk
+/native/third_party
+/native/build
+
+# Local tool and editor settings
+mise.local.toml
+.mise.local.toml
+.idea
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
+.env.*
+!.env.example
+!.env.test
+
+# Vite
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*

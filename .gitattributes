@@ -1,0 +1,4 @@
+# Built by `mise run native:wasm`
+src/lib/wasm/mesh.js linguist-generated=true -diff
+src/lib/wasm/mesh.wasm binary linguist-generated=true
+native/vendor/** linguist-vendored=true

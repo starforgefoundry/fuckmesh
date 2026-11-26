@@ -1,0 +1,41 @@
+[tools]
+python = "3.13"
+node = "24"
+pnpm = "11"
+# Before emsdk: its emscripten folder holds a cmake directory that would shadow the cmake binary.
+cmake = "latest"
+ninja = "latest"
+emsdk = "7.0.1"
+
+[env]
+CGAL_VERSION = "6.2.1"
+BOOST_VERSION = "1.84.0"
+
+[tasks."native:deps"]
+description = "Download CGAL and Boost headers used by the repair module"
+run = "bash native/scripts/fetch-deps.sh"
+
+[tasks."native:cli"]
+description = "Build the native CLI for testing against real meshes"
+depends = ["native:deps"]
+run = [
+  "cmake -S native -B native/build/cli -G Ninja -DCMAKE_BUILD_TYPE=Release",
+  "cmake --build native/build/cli",
+]
+
+[tasks."native:wasm"]
+description = "Build the mesh module to WASM into src/lib/wasm"
+depends = ["native:deps"]
+run = [
+  "emcmake cmake -S native -B native/build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release",
+  "cmake --build native/build/wasm",
+]
+
+[tasks.dev]
+run = "pnpm dev"
+
+[tasks.test]
+run = "pnpm test"
+
+[tasks.deploy]
+run = "pnpm build && pnpm wrangler deploy"
