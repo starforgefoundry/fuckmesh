@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { MeshData } from '../mesh/types';
-import { cellEdges } from '../mesh/plate-grid';
+import { cellCount, cellEdges, MAX_CELLS } from '../mesh/plate-grid';
 import { BROKEN_COLOR, CUT_LINE_COLOR, modelColor } from './palette';
 
 export interface ViewerModel {
@@ -30,6 +30,7 @@ export class ViewerManager {
 	private controls: OrbitControls;
 	private entries = new Map<string, Entry>();
 	private cutLines = new THREE.Group();
+	private cutLineMaterial = new THREE.LineBasicMaterial({ color: CUT_LINE_COLOR });
 	private resizeObserver: ResizeObserver;
 	private pointerDown = new THREE.Vector2();
 	private frame = 0;
@@ -106,9 +107,10 @@ export class ViewerManager {
 
 	/** Draws where a plate split would cut each listed model. */
 	showCuts(bounds: { min: number[]; max: number[] }[], maxX: number, maxY: number) {
-		this.cutLines.clear();
-		const material = new THREE.LineBasicMaterial({ color: CUT_LINE_COLOR });
+		this.clearCuts();
+		const material = this.cutLineMaterial;
 		for (const { min, max } of bounds) {
+			if (!(cellCount(min[0], max[0], maxX) * cellCount(min[1], max[1], maxY) <= MAX_CELLS)) continue;
 			const xs = cellEdges(min[0], max[0], maxX);
 			const ys = cellEdges(min[1], max[1], maxY);
 			const z = min[2];
@@ -140,8 +142,15 @@ export class ViewerManager {
 		this.resizeObserver.disconnect();
 		this.controls.dispose();
 		this.setModels([]);
+		this.clearCuts();
+		this.cutLineMaterial.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();
+	}
+
+	private clearCuts() {
+		for (const line of this.cutLines.children as THREE.LineSegments[]) line.geometry.dispose();
+		this.cutLines.clear();
 	}
 
 	private geometryOf(mesh: MeshData): THREE.BufferGeometry {

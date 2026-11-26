@@ -89,6 +89,7 @@ val split_to_plate(const val &mesh, double max_x, double max_y)
     out.set("cellY", split.cell_y);
     out.set("capped", split.capped);
     out.set("repaired", split.repaired);
+    out.set("error", split.error);
     val chunks = val::array();
     for (const fuckmesh::PlateChunk &chunk : split.chunks) {
         val c = val::object();

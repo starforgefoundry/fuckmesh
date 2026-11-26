@@ -45,6 +45,8 @@ export interface PlateSplit {
 	capped: boolean;
 	/** true when the input was not a closed manifold and was repaired before cutting */
 	repaired: boolean;
+	/** Set when the chunk size can't be used; there are no chunks then. */
+	error: string;
 	chunks: PlateChunk[];
 }
 

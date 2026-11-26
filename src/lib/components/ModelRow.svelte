@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { downloadStl } from '#lib/io/export.js';
-	import { badEdges, isBroken, type ModelEntry, type WorkspaceManager } from '#lib/state/workspace.svelte.js';
+	import { defectOf, type ModelEntry, type WorkspaceManager } from '#lib/state/workspace.svelte.js';
 	import { BROKEN_COLOR, modelColor, toCss } from '#lib/viewer/palette.js';
 	import DownloadIcon from '@lucide/svelte/icons/download';
 	import XIcon from '@lucide/svelte/icons/x';
@@ -10,17 +10,10 @@
 
 	let editing = $state(false);
 	const selected = $derived(workspace.selectedIds.has(model.id));
-	const broken = $derived(isBroken(model.info) || model.repairError !== undefined);
+	const defect = $derived(defectOf(model.info));
+	const broken = $derived(defect !== null || model.repairError !== undefined);
 	const size = $derived(model.info.max.map((max, axis) => workspace.plate.toUnit(max - model.info.min[axis])).join(' × '));
-	const status = $derived(
-		model.repairError
-			? 'Repair failed'
-			: isBroken(model.info)
-				? `${badEdges(model.info).toLocaleString()} bad edges`
-				: model.repairStats?.modified
-					? 'Repaired'
-					: 'Solid'
-	);
+	const status = $derived(model.repairError ? 'Repair failed' : (defect ?? (model.repairStats?.modified ? 'Repaired' : 'Solid')));
 
 	function finishRename(event: Event) {
 		const name = (event.currentTarget as HTMLInputElement).value.trim();

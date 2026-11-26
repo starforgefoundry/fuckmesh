@@ -1,4 +1,4 @@
-import { cellEdges } from '../mesh/plate-grid';
+import { cellCount, MAX_CELLS } from '../mesh/plate-grid';
 
 export enum LengthUnit {
 	INCH = 'in',
@@ -8,6 +8,8 @@ export enum LengthUnit {
 const MM_PER_UNIT: Record<LengthUnit, number> = { [LengthUnit.INCH]: 25.4, [LengthUnit.MM]: 1 };
 const STORAGE_KEY = 'fuckmesh.plate';
 const DEFAULT_SIZE_INCHES = 9;
+/** Matches MIN_CELL_MM in native/src/plate_split.cpp. */
+const MIN_CHUNK_MM = 1;
 
 interface StoredPlate {
 	width: number;
@@ -33,7 +35,9 @@ export class PlateSettings {
 
 	widthMm = $derived(this.width * MM_PER_UNIT[this.unit]);
 	depthMm = $derived(this.depth * MM_PER_UNIT[this.unit]);
-	valid = $derived(this.width > 0 && this.depth > 0);
+	valid = $derived(
+		Number.isFinite(this.widthMm) && Number.isFinite(this.depthMm) && this.widthMm >= MIN_CHUNK_MM && this.depthMm >= MIN_CHUNK_MM
+	);
 
 	constructor() {
 		Object.assign(this, load());
@@ -57,11 +61,10 @@ export class PlateSettings {
 	}
 
 	/** The cells a cut would make over these bounds; empty cells are dropped when cutting. */
-	gridFor(bounds: { min: number[]; max: number[] }): { columns: number; rows: number } {
-		return {
-			columns: cellEdges(bounds.min[0], bounds.max[0], this.widthMm).length - 1,
-			rows: cellEdges(bounds.min[1], bounds.max[1], this.depthMm).length - 1
-		};
+	gridFor(bounds: { min: number[]; max: number[] }): { columns: number; rows: number; tooMany: boolean } {
+		const columns = cellCount(bounds.min[0], bounds.max[0], this.widthMm);
+		const rows = cellCount(bounds.min[1], bounds.max[1], this.depthMm);
+		return { columns, rows, tooMany: !(columns * rows <= MAX_CELLS) };
 	}
 
 	toUnit(mm: number): number {

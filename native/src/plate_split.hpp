@@ -2,6 +2,7 @@
 
 #include "mesh.hpp"
 
+#include <string>
 #include <vector>
 
 namespace fuckmesh {
@@ -24,6 +25,8 @@ struct PlateSplit
     bool                    capped   = true;
     // True when the input was not a closed manifold and went through repair first.
     bool                    repaired = false;
+    // Set when the chunk size can't be used; nothing is cut then.
+    std::string             error;
 };
 
 // Cuts the mesh into a grid of equal cells no larger than max_x by max_y in XY. Height is not cut.

@@ -57,6 +57,18 @@ describe('readModels with 3MF', () => {
 		expect(corners(models[1].soup)).toEqual([[0, 0, 5], [0, 2, 5], [-2, 0, 5]]);
 	});
 
+	it('keeps faces pointing out when a transform mirrors the mesh', () => {
+		const buffer = package3mf({
+			'3D/3dmodel.model': `<model xmlns="${CORE}"><resources><object id="1">${TRIANGLE_MESH}</object></resources>
+				<build><item objectid="1" transform="-1 0 0 0 1 0 0 0 1 0 0 0"/></build></model>`
+		});
+		const [model] = readModels('mirrored.3mf', buffer);
+		// The triangle faces +Z before the mirror, so it must still face +Z after it.
+		const [a, b, c] = corners(model.soup);
+		const normalZ = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+		expect(normalZ).toBeGreaterThan(0);
+	});
+
 	it('skips support objects', () => {
 		const buffer = package3mf({
 			'3D/3dmodel.model': `<model xmlns="${CORE}"><resources>

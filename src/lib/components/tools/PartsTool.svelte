@@ -15,6 +15,6 @@
 		too broken to split by connectivity.
 	</p>
 	<Button disabled={workspace.busy || !target} onclick={() => target && workspace.openPartSplit(target)}>
-		{target ? `Find parts in ${target.name}` : 'Select one model'}
+		{target ? 'Find Parts' : 'Select one model'}
 	</Button>
 </ToolSection>

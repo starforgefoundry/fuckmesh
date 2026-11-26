@@ -8,9 +8,11 @@
 #include <CGAL/Polygon_mesh_processing/connected_components.h>
 #include <CGAL/Polygon_mesh_processing/orient_polygon_soup.h>
 #include <CGAL/Polygon_mesh_processing/polygon_soup_to_polygon_mesh.h>
+#include <CGAL/Side_of_triangle_mesh.h>
 #include <CGAL/Surface_mesh.h>
 
 #include <cmath>
+#include <optional>
 
 namespace fuckmesh {
 
@@ -25,6 +27,12 @@ using Mesh   = CGAL::Surface_mesh<Point>;
 
 // Cells this much larger than the limit still count as fitting, so float noise doesn't add a column.
 constexpr double SIZE_TOLERANCE_MM = 1e-3;
+constexpr double MIN_CELL_MM       = 1.;
+// Each cell clips every shell, so a tiny chunk size on a big model would run for hours.
+constexpr double MAX_CELLS = 10'000.;
+
+// A double so huge counts compare against MAX_CELLS instead of overflowing an int.
+double cell_count(double low, double high, double max_cell) { return std::max(1., std::ceil((high - low - SIZE_TOLERANCE_MM) / max_cell)); }
 
 constexpr std::size_t X = 0;
 constexpr std::size_t Y = 1;
@@ -90,6 +98,66 @@ void clip_slab_or_leave_open(Mesh &mesh, std::size_t axis, double low, double hi
     }
 }
 
+double signed_volume(const Mesh &mesh)
+{
+    double volume = 0.;
+    for (Mesh::Face_index f : mesh.faces()) {
+        const Mesh::Halfedge_index h = mesh.halfedge(f);
+        volume += CGAL::determinant(mesh.point(mesh.source(h)) - CGAL::ORIGIN, mesh.point(mesh.target(h)) - CGAL::ORIGIN,
+                                    mesh.point(mesh.target(mesh.next(h))) - CGAL::ORIGIN);
+    }
+    return volume / 6.;
+}
+
+bool bbox_inside(const CGAL::Bbox_3 &inner, const CGAL::Bbox_3 &outer)
+{
+    return outer.xmin() <= inner.xmin() && outer.ymin() <= inner.ymin() && outer.zmin() <= inner.zmin() && outer.xmax() >= inner.xmax() &&
+           outer.ymax() >= inner.ymax() && outer.zmax() >= inner.zmax();
+}
+
+double bbox_volume(const CGAL::Bbox_3 &b) { return b.x_span() * b.y_span() * b.z_span(); }
+
+/**
+ * Joins each cavity (an inward-facing shell) to the smallest outward shell around it.
+ * Clipped alone, a cavity would get a cap of its own lying over the outer shell's cap.
+ */
+std::vector<Mesh> solids_with_cavities(std::vector<Mesh> shells)
+{
+    std::vector<CGAL::Bbox_3> boxes;
+    std::vector<char> cavity;
+    for (const Mesh &shell : shells) {
+        boxes.push_back(PMP::bbox(shell));
+        cavity.push_back(CGAL::is_closed(shell) && signed_volume(shell) < 0.);
+    }
+    std::vector<std::optional<CGAL::Side_of_triangle_mesh<Mesh, Kernel>>> inside(shells.size());
+    std::vector<char> joined(shells.size(), 0);
+    for (std::size_t c = 0; c < shells.size(); ++c) {
+        if (!cavity[c])
+            continue;
+        const Point probe = shells[c].point(*shells[c].vertices().begin());
+        std::optional<std::size_t> host;
+        for (std::size_t s = 0; s < shells.size(); ++s) {
+            if (cavity[s] || !CGAL::is_closed(shells[s]) || !bbox_inside(boxes[c], boxes[s]))
+                continue;
+            if (host && bbox_volume(boxes[s]) >= bbox_volume(boxes[*host]))
+                continue;
+            if (!inside[s])
+                inside[s].emplace(shells[s]);
+            if ((*inside[s])(probe) == CGAL::ON_BOUNDED_SIDE)
+                host = s;
+        }
+        if (host) {
+            shells[*host].join(shells[c]);
+            joined[c] = 1;
+        }
+    }
+    std::vector<Mesh> solids;
+    for (std::size_t s = 0; s < shells.size(); ++s)
+        if (!joined[s])
+            solids.push_back(std::move(shells[s]));
+    return solids;
+}
+
 double bbox_min(const CGAL::Bbox_3 &b, std::size_t axis) { return axis == X ? b.xmin() : b.ymin(); }
 double bbox_max(const CGAL::Bbox_3 &b, std::size_t axis) { return axis == X ? b.xmax() : b.ymax(); }
 
@@ -111,7 +179,7 @@ std::vector<Mesh> slabs(const Mesh &shell, std::size_t axis, const std::vector<d
 
 std::vector<double> cell_edges(double low, double high, double max_cell)
 {
-    const int count = std::max(1, int(std::ceil((high - low - SIZE_TOLERANCE_MM) / max_cell)));
+    const int count = int(cell_count(low, high, max_cell));
     std::vector<double> edges(count + 1);
     for (int i = 0; i <= count; ++i)
         edges[i] = low + (high - low) * i / count;
@@ -123,7 +191,15 @@ PlateSplit split_to_plate(const IndexedMesh &mesh, double max_x, double max_y)
     PlateSplit result;
     if (mesh.indices.empty())
         return result;
+    if (!(max_x >= MIN_CELL_MM && max_y >= MIN_CELL_MM)) {
+        result.error = "The chunk size must be at least 1 mm.";
+        return result;
+    }
     const Bounds b = bounds_of(mesh);
+    if (!(cell_count(b.min[X], b.max[X], max_x) * cell_count(b.min[Y], b.max[Y], max_y) <= MAX_CELLS)) {
+        result.error = "The chunk size is too small for this model.";
+        return result;
+    }
     const std::vector<double> x_edges = cell_edges(b.min[X], b.max[X], max_x);
     const std::vector<double> y_edges = cell_edges(b.min[Y], b.max[Y], max_y);
     result.columns = int(x_edges.size() - 1);
@@ -138,9 +214,10 @@ PlateSplit split_to_plate(const IndexedMesh &mesh, double max_x, double max_y)
         repaired = repair(mesh);
     result.repaired = repaired.ok && repaired.stats.modified;
     Mesh whole = to_cgal(result.repaired ? repaired.mesh : mesh);
-    // Shells are clipped one at a time: the cap of a cut is triangulated per shell, and crossing shells would confuse it.
+    // Solids are clipped one at a time: the cap of a cut is triangulated per solid, and crossing solids would confuse it.
     std::vector<Mesh> shells;
     PMP::split_connected_components(whole, shells);
+    shells = solids_with_cavities(std::move(shells));
 
     const std::size_t cell_count = std::size_t(result.columns * result.rows);
     std::vector<IndexedMesh> cells(cell_count);

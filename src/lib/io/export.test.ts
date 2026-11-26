@@ -27,4 +27,22 @@ describe('uniqueFileNames', () => {
 	it('suffixes repeated names', () => {
 		expect(uniqueFileNames(['a', 'b', 'a'])).toEqual(['a.stl', 'b.stl', 'a-2.stl']);
 	});
+
+	it('never reuses a name a suffix already produced', () => {
+		expect(uniqueFileNames(['a', 'a', 'a-2'])).toEqual(['a.stl', 'a-2.stl', 'a-2-2.stl']);
+	});
+
+	it('keeps every name a single file in the zip root', () => {
+		expect(uniqueFileNames(['../../outside', 'a/b\\c', '..', '.hidden', 'tab\there'])).toEqual([
+			'_.._outside.stl',
+			'a_b_c.stl',
+			'model.stl',
+			'hidden.stl',
+			'tab_here.stl'
+		]);
+	});
+
+	it('treats names differing only in case as the same, as macOS and Windows do', () => {
+		expect(uniqueFileNames(['Part', 'part'])).toEqual(['Part.stl', 'part-2.stl']);
+	});
 });
