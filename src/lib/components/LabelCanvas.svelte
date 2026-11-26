@@ -38,13 +38,18 @@
 		context.putImageData(pixels, 0, 0);
 	});
 
+	/** object-contain may letterbox the image inside the element, so clicks are mapped through its drawn box. */
 	function labelAt(event: MouseEvent): number {
 		const image = manager.image;
 		if (!image) return 0;
 		const rect = canvas.getBoundingClientRect();
-		const x = Math.floor(((event.clientX - rect.left) / rect.width) * image.width);
-		const y = image.height - 1 - Math.floor(((event.clientY - rect.top) / rect.height) * image.height);
-		return image.labels[y * image.width + x] ?? 0;
+		const scale = Math.min(rect.width / image.width, rect.height / image.height);
+		const left = rect.left + (rect.width - image.width * scale) / 2;
+		const top = rect.top + (rect.height - image.height * scale) / 2;
+		const x = Math.floor((event.clientX - left) / scale);
+		const y = image.height - 1 - Math.floor((event.clientY - top) / scale);
+		if (x < 0 || y < 0 || x >= image.width || y >= image.height) return 0;
+		return image.labels[y * image.width + x];
 	}
 </script>
 

@@ -12,8 +12,9 @@
 
 	const plate = $derived(workspace.plate);
 	const plans = $derived(
-		workspace.targets.map((m) => ({ model: m, ...plate.gridFor(m.info) })).filter((p) => p.columns * p.rows > 1)
+		plate.valid ? workspace.targets.map((m) => ({ model: m, ...plate.gridFor(m.info) })).filter((p) => p.columns * p.rows > 1) : []
 	);
+	const cuttable = $derived(plans.filter((p) => !p.tooMany));
 	const PREVIEW_ROWS = 6;
 </script>
 
@@ -45,7 +46,9 @@
 			{#each plans.slice(0, PREVIEW_ROWS) as plan (plan.model.id)}
 				<li class="flex justify-between gap-2">
 					<span class="truncate">{plan.model.name}</span>
-					<span class="shrink-0">{plan.columns} × {plan.rows}</span>
+					<span class={['shrink-0', plan.tooMany && 'text-destructive']}>
+						{plan.tooMany ? 'too many chunks' : `${plan.columns} × ${plan.rows}`}
+					</span>
 				</li>
 			{/each}
 			{#if plans.length > PREVIEW_ROWS}
@@ -53,9 +56,9 @@
 			{/if}
 		</ul>
 	{:else}
-		<p class="text-muted-foreground text-xs">Everything already fits.</p>
+		<p class="text-muted-foreground text-xs">{plate.valid ? 'Everything already fits.' : 'Enter a chunk size of at least 1 mm.'}</p>
 	{/if}
-	<Button disabled={workspace.busy || !plate.valid || plans.length === 0} onclick={() => workspace.splitToPlate(plans.map((p) => p.model))}>
-		{plans.length === 0 ? 'Nothing to cut' : `Cut ${plans.length} model${plans.length === 1 ? '' : 's'}`}
+	<Button disabled={workspace.busy || cuttable.length === 0} onclick={() => workspace.splitToPlate(cuttable.map((p) => p.model))}>
+		{cuttable.length === 0 ? 'Nothing to cut' : `Cut ${cuttable.length} model${cuttable.length === 1 ? '' : 's'}`}
 	</Button>
 </ToolSection>

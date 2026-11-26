@@ -30,6 +30,7 @@ export interface ModelEntry {
 }
 
 export interface Task {
+	id: string;
 	label: string;
 	progress: number | null;
 }
@@ -45,18 +46,23 @@ export interface Notifier {
 	success(message: string): void;
 }
 
-export function isBroken(info: MeshInfo): boolean {
-	return info.openEdges > 0 || info.nonManifoldEdges > 0;
+/** What inspection can see wrong with a mesh, or null. Self-intersections need a repair run to find. */
+export function defectOf(info: MeshInfo): string | null {
+	const badEdges = info.openEdges + info.nonManifoldEdges;
+	if (badEdges > 0) return `${badEdges.toLocaleString()} bad edges`;
+	if (info.volume < 0) return 'Inside out';
+	return null;
 }
 
-export function badEdges(info: MeshInfo): number {
-	return info.openEdges + info.nonManifoldEdges;
+export function isBroken(info: MeshInfo): boolean {
+	return defectOf(info) !== null;
 }
 
 export class WorkspaceManager {
 	models = $state.raw<ModelEntry[]>([]);
 	selectedIds = new SvelteSet<string>();
-	task = $state<Task | null>(null);
+	/** Operations asked for and not finished yet; the first one is running. */
+	pending = $state.raw<Task[]>([]);
 	activeTool = $state<Tool | null>(Tool.REPAIR);
 	partSplit = $state.raw<{ manager: PartSplitManager; model: ModelEntry } | null>(null);
 	readonly plate = new PlateSettings();
@@ -64,7 +70,10 @@ export class WorkspaceManager {
 	selected = $derived(this.models.filter((m) => this.selectedIds.has(m.id)));
 	/** Tools apply to the selection, or to every model when nothing is selected. */
 	targets = $derived(this.selected.length > 0 ? this.selected : this.models);
-	busy = $derived(this.task !== null);
+	task = $derived<Task | null>(this.pending[0] ?? null);
+	busy = $derived(this.pending.length > 0);
+
+	private queue: Promise<void> = Promise.resolve();
 
 	constructor(
 		private engine: Engine,
@@ -78,7 +87,7 @@ export class WorkspaceManager {
 	async loadUrl(url: string) {
 		await this.run(`Downloading ${url}`, async () => {
 			try {
-				this.add(await fetchModels(url));
+				await this.add(await fetchModels(url));
 			} catch (error) {
 				if (error instanceof CrossOriginBlockedError || error instanceof DownloadFailedError) {
 					this.notify.error(`${error.message} Download it yourself, then drop it here.`, { url: error.url, label: 'Download file' });
@@ -112,18 +121,20 @@ export class WorkspaceManager {
 
 	async repair(models: ModelEntry[]) {
 		const failed: string[] = [];
-		for (const [i, model] of models.entries()) {
-			await this.run(`Repairing ${model.name} (${i + 1}/${models.length})`, async () => {
-				const result = await this.engine.repair(model.mesh, progressCallback((percent) => this.setProgress(percent)));
-				if (!result.ok) {
-					failed.push(model.name);
-					this.replace(model, [{ ...model, repairError: result.error }]);
-					return;
-				}
-				const info = await this.engine.inspect(result.mesh);
-				this.replace(model, [{ ...model, mesh: result.mesh, info, repairStats: result.stats, repairError: undefined }]);
-			});
-		}
+		await Promise.all(
+			models.map((target, i) =>
+				this.runOn(target, `Repairing ${target.name} (${i + 1}/${models.length})`, async (model) => {
+					const result = await this.engine.repair(model.mesh, progressCallback((percent) => this.setProgress(percent)));
+					if (!result.ok) {
+						failed.push(model.name);
+						this.update(model, { repairError: result.error });
+						return;
+					}
+					const info = await this.engine.inspect(result.mesh);
+					this.update(model, { mesh: result.mesh, info, repairStats: result.stats, repairError: undefined });
+				})
+			)
+		);
 		if (failed.length > 0) {
 			this.notify.error(`Orca couldn't repair ${failed.join(', ')}. Try Formware's online fixer.`, {
 				url: FORMWARE_FIXER_URL,
@@ -134,38 +145,50 @@ export class WorkspaceManager {
 
 	async splitToPlate(models: ModelEntry[]) {
 		const { widthMm, depthMm } = this.plate;
-		for (const [i, model] of models.entries()) {
-			await this.run(`Cutting ${model.name} (${i + 1}/${models.length})`, async () => {
-				const split = await this.engine.splitToPlate(model.mesh, widthMm, depthMm);
-				if (!split.capped) this.notify.error(`Some cuts in ${model.name} could not be closed. Repair it and cut again.`);
-				const chunks =
-					split.chunks.length === 1
-						? [{ name: model.name, mesh: split.chunks[0].mesh }]
-						: split.chunks.map((c) => ({ name: `${model.name}_x${c.column}_y${c.row}`, mesh: c.mesh }));
-				this.replace(model, await this.entries(chunks, model.source));
-			});
-		}
+		await Promise.all(
+			models.map((target, i) =>
+				this.runOn(target, `Cutting ${target.name} (${i + 1}/${models.length})`, async (model) => {
+					const split = await this.engine.splitToPlate(model.mesh, widthMm, depthMm);
+					if (split.error) {
+						this.notify.error(`${model.name}: ${split.error}`);
+						return;
+					}
+					if (!split.capped) this.notify.error(`Some cuts in ${model.name} could not be closed. Repair it and cut again.`);
+					const chunks =
+						split.chunks.length === 1
+							? [{ name: model.name, mesh: split.chunks[0].mesh }]
+							: split.chunks.map((c) => ({ name: `${model.name}_x${c.column}_y${c.row}`, mesh: c.mesh }));
+					this.replace(model, await this.entries(chunks, model.source));
+				})
+			)
+		);
 	}
 
 	async placeOnBed(models: ModelEntry[]) {
-		await this.run('Placing on bed', async () => {
-			for (const model of models) {
-				const mesh = await this.engine.translate(model.mesh, 0, 0, -model.info.min[2]);
-				this.replace(model, [{ ...model, mesh, info: await this.engine.inspect(mesh) }]);
-			}
-		});
+		await Promise.all(
+			models.map((target) =>
+				this.runOn(target, `Placing ${target.name} on the bed`, async (model) => {
+					const mesh = await this.engine.translate(model.mesh, 0, 0, -model.info.min[2]);
+					this.update(model, { mesh, info: await this.engine.inspect(mesh) });
+				})
+			)
+		);
 	}
 
-	async openPartSplit(model: ModelEntry) {
-		await this.run(`Finding parts in ${model.name}`, async () => {
+	async openPartSplit(target: ModelEntry) {
+		await this.runOn(target, `Finding parts in ${target.name}`, async (model) => {
 			this.partSplit = { manager: await PartSplitManager.open(this.engine, model.mesh), model };
 		});
 	}
 
 	async applyPartSplit() {
 		if (!this.partSplit) return;
-		const { manager, model } = this.partSplit;
-		await this.run(`Splitting ${model.name}`, async () => {
+		const { manager, model: target } = this.partSplit;
+		await this.runOn(target, `Splitting ${target.name}`, async (model) => {
+			if (model.mesh !== target.mesh) {
+				this.notify.error(`${model.name} changed while you were splitting it. Find its parts again.`);
+				return;
+			}
 			const parts = await manager.extract();
 			const named = parts.map((mesh, i) => ({ name: `${model.name}_part${i + 1}`, mesh }));
 			this.replace(model, await this.entries(named, model.source));
@@ -207,18 +230,41 @@ export class WorkspaceManager {
 		if (this.selectedIds.delete(model.id)) replacements.forEach((r) => this.selectedIds.add(r.id));
 	}
 
-	private setProgress(percent: number) {
-		if (this.task) this.task = { ...this.task, progress: percent };
+	/** Changes fields of a model as it is now, so a rename made meanwhile is kept. */
+	private update(model: ModelEntry, changes: Partial<ModelEntry>) {
+		this.models = this.models.map((m) => (m.id === model.id ? { ...m, ...changes } : m));
 	}
 
-	private async run(label: string, work: () => Promise<void>) {
-		this.task = { label, progress: null };
-		try {
-			await work();
-		} catch (error) {
-			this.notify.error(error instanceof Error ? error.message : String(error));
-		} finally {
-			this.task = null;
-		}
+	private setProgress(percent: number) {
+		const [running, ...waiting] = this.pending;
+		if (running) this.pending = [{ ...running, progress: percent }, ...waiting];
+	}
+
+	/** Like run(), but works on the model as it is when its turn comes, and skips it if it was removed. */
+	private runOn(target: ModelEntry, label: string, work: (model: ModelEntry) => Promise<void>): Promise<void> {
+		return this.run(label, async () => {
+			const model = this.models.find((m) => m.id === target.id);
+			if (model) await work(model);
+		});
+	}
+
+	/**
+	 * Runs one operation at a time, in the order they were asked for. Each reads the models when it starts,
+	 * so a queued operation never works on, or writes back, a mesh another one has already replaced.
+	 */
+	private run(label: string, work: () => Promise<void>): Promise<void> {
+		const task: Task = { id: crypto.randomUUID(), label, progress: null };
+		this.pending = [...this.pending, task];
+		const execution = this.queue.then(async () => {
+			try {
+				await work();
+			} catch (error) {
+				this.notify.error(error instanceof Error ? error.message : String(error));
+			} finally {
+				this.pending = this.pending.filter((t) => t.id !== task.id);
+			}
+		});
+		this.queue = execution;
+		return execution;
 	}
 }

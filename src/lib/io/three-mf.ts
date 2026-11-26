@@ -171,6 +171,14 @@ function walk(
 	ancestors.delete(key);
 }
 
+const CORNERS = [0, 1, 2];
+const MIRRORED_CORNERS = [0, 2, 1];
+
+function mirrors(m: Transform): boolean {
+	const determinant = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+	return determinant < 0;
+}
+
 function soupOf(parts: Map<string, ModelPart>, item: Reference, mmPerUnit: number): Float32Array {
 	let triangleCount = 0;
 	walk(parts, item, item.transform, (object) => (triangleCount += object.triangles.length / 3), new Set());
@@ -181,11 +189,16 @@ function soupOf(parts: Map<string, ModelPart>, item: Reference, mmPerUnit: numbe
 		item,
 		item.transform,
 		({ vertices, triangles }, m) => {
-			for (const index of triangles) {
-				const x = vertices[index * 3], y = vertices[index * 3 + 1], z = vertices[index * 3 + 2];
-				soup[offset++] = (x * m[0] + y * m[3] + z * m[6] + m[9]) * mmPerUnit;
-				soup[offset++] = (x * m[1] + y * m[4] + z * m[7] + m[10]) * mmPerUnit;
-				soup[offset++] = (x * m[2] + y * m[5] + z * m[8] + m[11]) * mmPerUnit;
+			// A mirroring transform turns faces inside out unless each triangle's winding is reversed too.
+			const corners = mirrors(m) ? MIRRORED_CORNERS : CORNERS;
+			for (let t = 0; t < triangles.length; t += 3) {
+				for (const corner of corners) {
+					const index = triangles[t + corner];
+					const x = vertices[index * 3], y = vertices[index * 3 + 1], z = vertices[index * 3 + 2];
+					soup[offset++] = (x * m[0] + y * m[3] + z * m[6] + m[9]) * mmPerUnit;
+					soup[offset++] = (x * m[1] + y * m[4] + z * m[7] + m[10]) * mmPerUnit;
+					soup[offset++] = (x * m[2] + y * m[5] + z * m[8] + m[11]) * mmPerUnit;
+				}
 			}
 		},
 		new Set()

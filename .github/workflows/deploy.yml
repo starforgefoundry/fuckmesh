@@ -98,12 +98,15 @@ jobs:
           script: |
             const marker = '<!-- fuckmesh-preview -->';
             const { PREVIEW_URL, DEPLOYMENT_URL, COMMIT } = process.env;
-            const body = [
-              marker,
-              `**Preview:** ${PREVIEW_URL}`,
-              '',
-              `This commit: ${DEPLOYMENT_URL} (\`${COMMIT.slice(0, 7)}\`)`,
-            ].join('\n');
+            const commit = `\`${COMMIT.slice(0, 7)}\``;
+            const body = PREVIEW_URL
+              ? [marker, `**Preview:** ${PREVIEW_URL}`, '', `This commit: ${DEPLOYMENT_URL || PREVIEW_URL} (${commit})`].join('\n')
+              : [
+                  marker,
+                  `**Preview:** deployed ${commit}, but Cloudflare gave it no URL.`,
+                  '',
+                  'Preview URLs need workers.dev previews turned on for the `fuckmesh` Worker.',
+                ].join('\n');
             const issue = { owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number };
             const comments = await github.paginate(github.rest.issues.listComments, issue);
             const existing = comments.find((c) => c.body?.includes(marker));
