@@ -32,8 +32,8 @@ function load(): StoredPlate {
 	const fallback = { ...PRESET_SIZES_INCHES[DEFAULT_PRESET], unit: LengthUnit.INCH, preset: DEFAULT_PRESET };
 	try {
 		const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-		if (!stored || !Object.values(LengthUnit).includes(stored.unit)) return fallback;
-		return { ...stored, preset: Object.values(BedPreset).includes(stored.preset) ? stored.preset : BedPreset.CUSTOM };
+		if (!stored || !Object.values(LengthUnit).includes(stored.unit) || !Object.values(BedPreset).includes(stored.preset)) return fallback;
+		return stored;
 	} catch {
 		return fallback;
 	}

@@ -35,27 +35,29 @@
 			{/each}
 		</ToggleGroup.Root>
 	</div>
-	<div class="flex flex-col gap-2">
-		<div class="flex items-center justify-between">
-			<Label>Max chunk size</Label>
-			<ToggleGroup.Root
-				type="single"
-				size="sm"
-				variant="outline"
-				value={plate.unit}
-				onValueChange={(unit) => unit && plate.setUnit(unit as LengthUnit)}
-			>
-				{#each Object.values(LengthUnit) as unit (unit)}
-					<ToggleGroup.Item value={unit}>{unit}</ToggleGroup.Item>
-				{/each}
-			</ToggleGroup.Root>
+	{#if plate.preset === BedPreset.CUSTOM}
+		<div class="flex flex-col gap-2">
+			<div class="flex items-center justify-between">
+				<Label>Max chunk size</Label>
+				<ToggleGroup.Root
+					type="single"
+					size="sm"
+					variant="outline"
+					value={plate.unit}
+					onValueChange={(unit) => unit && plate.setUnit(unit as LengthUnit)}
+				>
+					{#each Object.values(LengthUnit) as unit (unit)}
+						<ToggleGroup.Item value={unit}>{unit}</ToggleGroup.Item>
+					{/each}
+				</ToggleGroup.Root>
+			</div>
+			<div class="flex items-center gap-2">
+				<Input type="number" min="0" step="any" bind:value={() => plate.width, (v) => plate.setWidth(v)} aria-label="Max X" />
+				<span class="text-muted-foreground">×</span>
+				<Input type="number" min="0" step="any" bind:value={() => plate.depth, (v) => plate.setDepth(v)} aria-label="Max Y" />
+			</div>
 		</div>
-		<div class="flex items-center gap-2">
-			<Input type="number" min="0" step="any" bind:value={() => plate.width, (v) => plate.setWidth(v)} aria-label="Max X" />
-			<span class="text-muted-foreground">×</span>
-			<Input type="number" min="0" step="any" bind:value={() => plate.depth, (v) => plate.setDepth(v)} aria-label="Max Y" />
-		</div>
-	</div>
+	{/if}
 	{#if plans.length > 0}
 		<ul class="text-muted-foreground flex flex-col gap-0.5 text-xs">
 			{#each plans.slice(0, PREVIEW_ROWS) as plan (plan.model.id)}
