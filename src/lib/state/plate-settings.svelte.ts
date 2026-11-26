@@ -5,9 +5,19 @@ export enum LengthUnit {
 	MM = 'mm'
 }
 
+export enum BedPreset {
+	P1S = 'P1S',
+	H2S = 'H2S',
+	CUSTOM = 'Custom'
+}
+
 const MM_PER_UNIT: Record<LengthUnit, number> = { [LengthUnit.INCH]: 25.4, [LengthUnit.MM]: 1 };
+const PRESET_SIZES_INCHES: Record<Exclude<BedPreset, BedPreset.CUSTOM>, { width: number; depth: number }> = {
+	[BedPreset.P1S]: { width: 9, depth: 9 },
+	[BedPreset.H2S]: { width: 12, depth: 13 }
+};
+const DEFAULT_PRESET = BedPreset.P1S;
 const STORAGE_KEY = 'fuckmesh.plate';
-const DEFAULT_SIZE_INCHES = 9;
 /** Matches MIN_CELL_MM in native/src/plate_split.cpp. */
 const MIN_CHUNK_MM = 1;
 
@@ -15,13 +25,15 @@ interface StoredPlate {
 	width: number;
 	depth: number;
 	unit: LengthUnit;
+	preset: BedPreset;
 }
 
 function load(): StoredPlate {
-	const fallback = { width: DEFAULT_SIZE_INCHES, depth: DEFAULT_SIZE_INCHES, unit: LengthUnit.INCH };
+	const fallback = { ...PRESET_SIZES_INCHES[DEFAULT_PRESET], unit: LengthUnit.INCH, preset: DEFAULT_PRESET };
 	try {
 		const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-		return stored && Object.values(LengthUnit).includes(stored.unit) ? stored : fallback;
+		if (!stored || !Object.values(LengthUnit).includes(stored.unit)) return fallback;
+		return { ...stored, preset: Object.values(BedPreset).includes(stored.preset) ? stored.preset : BedPreset.CUSTOM };
 	} catch {
 		return fallback;
 	}
@@ -29,9 +41,10 @@ function load(): StoredPlate {
 
 /** The largest X by Y a chunk may have, entered in the user's unit. */
 export class PlateSettings {
-	width = $state(DEFAULT_SIZE_INCHES);
-	depth = $state(DEFAULT_SIZE_INCHES);
+	width = $state(PRESET_SIZES_INCHES[DEFAULT_PRESET].width);
+	depth = $state(PRESET_SIZES_INCHES[DEFAULT_PRESET].depth);
 	unit = $state(LengthUnit.INCH);
+	preset = $state(DEFAULT_PRESET);
 
 	widthMm = $derived(this.width * MM_PER_UNIT[this.unit]);
 	depthMm = $derived(this.depth * MM_PER_UNIT[this.unit]);
@@ -43,7 +56,7 @@ export class PlateSettings {
 		Object.assign(this, load());
 		$effect.root(() => {
 			$effect(() => {
-				const stored: StoredPlate = { width: this.width, depth: this.depth, unit: this.unit };
+				const stored: StoredPlate = { width: this.width, depth: this.depth, unit: this.unit, preset: this.preset };
 				try {
 					localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
 				} catch {
@@ -51,6 +64,24 @@ export class PlateSettings {
 				}
 			});
 		});
+	}
+
+	setPreset(preset: BedPreset) {
+		this.preset = preset;
+		if (preset === BedPreset.CUSTOM) return;
+		const size = PRESET_SIZES_INCHES[preset];
+		this.width = this.toUnit(size.width * MM_PER_UNIT[LengthUnit.INCH]);
+		this.depth = this.toUnit(size.depth * MM_PER_UNIT[LengthUnit.INCH]);
+	}
+
+	setWidth(width: number) {
+		this.width = width;
+		this.preset = BedPreset.CUSTOM;
+	}
+
+	setDepth(depth: number) {
+		this.depth = depth;
+		this.preset = BedPreset.CUSTOM;
 	}
 
 	setUnit(unit: LengthUnit) {

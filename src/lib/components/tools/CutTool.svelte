@@ -3,7 +3,7 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as ToggleGroup from '#lib/components/ui/toggle-group/index.js';
-	import { LengthUnit } from '#lib/state/plate-settings.svelte.js';
+	import { BedPreset, LengthUnit } from '#lib/state/plate-settings.svelte.js';
 	import { Tool, type WorkspaceManager } from '#lib/state/workspace.svelte.js';
 	import GridIcon from '@lucide/svelte/icons/grid-3x3';
 	import ToolSection from './ToolSection.svelte';
@@ -21,6 +21,21 @@
 <ToolSection tool={Tool.CUT} title="Cut to plate" icon={GridIcon} summary="{plate.width} × {plate.depth} {plate.unit}">
 	<p class="text-muted-foreground text-sm">Cuts each model into equal chunks no larger than this in X and Y. Cuts are capped closed.</p>
 	<div class="flex flex-col gap-2">
+		<Label>Printer bed</Label>
+		<ToggleGroup.Root
+			type="single"
+			size="sm"
+			variant="outline"
+			class="w-full"
+			value={plate.preset}
+			onValueChange={(preset) => preset && plate.setPreset(preset as BedPreset)}
+		>
+			{#each Object.values(BedPreset) as preset (preset)}
+				<ToggleGroup.Item value={preset} class="flex-1">{preset}</ToggleGroup.Item>
+			{/each}
+		</ToggleGroup.Root>
+	</div>
+	<div class="flex flex-col gap-2">
 		<div class="flex items-center justify-between">
 			<Label>Max chunk size</Label>
 			<ToggleGroup.Root
@@ -36,9 +51,9 @@
 			</ToggleGroup.Root>
 		</div>
 		<div class="flex items-center gap-2">
-			<Input type="number" min="0" step="any" bind:value={plate.width} aria-label="Max X" />
+			<Input type="number" min="0" step="any" bind:value={() => plate.width, (v) => plate.setWidth(v)} aria-label="Max X" />
 			<span class="text-muted-foreground">×</span>
-			<Input type="number" min="0" step="any" bind:value={plate.depth} aria-label="Max Y" />
+			<Input type="number" min="0" step="any" bind:value={() => plate.depth, (v) => plate.setDepth(v)} aria-label="Max Y" />
 		</div>
 	</div>
 	{#if plans.length > 0}
