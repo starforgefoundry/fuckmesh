@@ -87,7 +87,7 @@ export class WorkspaceManager {
 	async loadUrl(url: string) {
 		await this.run(`Downloading ${url}`, async () => {
 			try {
-				await this.add(await fetchModels(url));
+				await this.add(await fetchModels(url, (percent) => this.setProgress(percent)));
 			} catch (error) {
 				if (error instanceof CrossOriginBlockedError || error instanceof DownloadFailedError) {
 					this.notify.error(`${error.message} Download it yourself, then drop it here.`, { url: error.url, label: 'Download file' });

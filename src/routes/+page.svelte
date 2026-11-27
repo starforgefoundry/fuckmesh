@@ -40,10 +40,10 @@
 			<EmptyState {workspace} />
 		{:else}
 			<ToolPanel {workspace} />
+			<div class="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4">
+				<TaskStatus task={workspace.task} />
+			</div>
 		{/if}
-		<div class="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center px-4">
-			<TaskStatus task={workspace.task} />
-		</div>
 	</main>
 </div>
 
