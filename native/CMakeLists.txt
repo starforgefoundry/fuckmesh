@@ -16,7 +16,9 @@ target_include_directories(repair SYSTEM PUBLIC ${CGAL_INCLUDE} ${BOOST_INCLUDE}
 target_compile_definitions(repair PUBLIC CGAL_DISABLE_GMP CGAL_NO_GMP=1 CGAL_HEADER_ONLY NDEBUG)
 
 if(EMSCRIPTEN)
-  set(WASM_FLAGS -fwasm-exceptions)
+  set(WASM_FLAGS -fwasm-exceptions -pthread)
+  # WASM cannot switch the FPU rounding mode, which CGAL's interval filters rely on by default.
+  target_compile_definitions(repair PUBLIC CGAL_ALWAYS_ROUND_TO_NEAREST)
   target_compile_options(repair PUBLIC ${WASM_FLAGS} -O3)
   add_executable(mesh_wasm src/wasm.cpp)
   target_link_libraries(mesh_wasm PRIVATE repair)
@@ -24,6 +26,7 @@ if(EMSCRIPTEN)
     ${WASM_FLAGS} -O3 -lembind
     -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker,node
     -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB
+    -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sDEFAULT_PTHREAD_STACK_SIZE=8MB -sMALLOC=mimalloc
     -sEXPORT_NAME=createMeshModule)
   set_target_properties(mesh_wasm PROPERTIES
     OUTPUT_NAME mesh
@@ -32,5 +35,6 @@ if(EMSCRIPTEN)
 else()
   target_compile_options(repair PUBLIC -O2)
   add_executable(fuckmesh src/cli.cpp)
-  target_link_libraries(fuckmesh PRIVATE repair)
+  find_package(Threads REQUIRED)
+  target_link_libraries(fuckmesh PRIVATE repair Threads::Threads)
 endif()

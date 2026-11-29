@@ -4,9 +4,9 @@
 	import { Input } from '#lib/components/ui/input/index.js';
 	import { Label } from '#lib/components/ui/label/index.js';
 	import { Slider } from '#lib/components/ui/slider/index.js';
-	import { MAX_EROSION_PX } from '#lib/state/part-split.svelte.js';
+	import { MAX_EROSION_VOXELS } from '#lib/state/part-split.svelte.js';
 	import type { WorkspaceManager } from '#lib/state/workspace.svelte.js';
-	import LabelCanvas from './LabelCanvas.svelte';
+	import PartView from './PartView.svelte';
 
 	let { workspace }: { workspace: WorkspaceManager } = $props();
 
@@ -20,12 +20,12 @@
 		<Dialog.Header>
 			<Dialog.Title>Split {split.model.name} into parts</Dialog.Title>
 			<Dialog.Description>
-				Parts are found from above. Shrink the outline until touching parts come apart. Click one region, then another, to merge
+				Shrink the model until touching parts come apart. Click one region, then another, to merge
 				them into one part.
 			</Dialog.Description>
 		</Dialog.Header>
 
-		<LabelCanvas {manager} />
+		<PartView {manager} mesh={split.model.mesh} />
 
 		<div class="grid gap-4 sm:grid-cols-3">
 			<div class="flex flex-col gap-2">
@@ -46,20 +46,20 @@
 				<Slider
 					type="single"
 					min={0}
-					max={MAX_EROSION_PX}
+					max={MAX_EROSION_VOXELS}
 					step={1}
-					value={manager.erosionPx}
+					value={manager.erosionVoxels}
 					onValueChange={(value) => manager.setErosion(value)}
 				/>
 			</div>
 			<div class="flex flex-col gap-2">
-				<Label for="min-area">Ignore regions under (mm²)</Label>
+				<Label for="min-volume">Ignore regions under (mm³)</Label>
 				<Input
-					id="min-area"
+					id="min-volume"
 					type="number"
 					min="0"
-					value={manager.minAreaMm2}
-					onchange={(e) => manager.setMinArea(Number(e.currentTarget.value))}
+					value={manager.minVolumeMm3}
+					onchange={(e) => manager.setMinVolume(Number(e.currentTarget.value))}
 				/>
 			</div>
 		</div>

@@ -114,32 +114,27 @@ class PartSplitterJs
 public:
     PartSplitterJs(const val &mesh, double resolution_mm) : m_splitter(from_js(mesh), resolution_mm) {}
 
-    val label(int erosion_px, double min_area_mm2)
+    val label(int erosion_voxels, double min_volume_mm3)
     {
-        const fuckmesh::LabelImage image = m_splitter.label(erosion_px, min_area_mm2);
+        const fuckmesh::PartLabels labels = m_splitter.label(erosion_voxels, min_volume_mm3);
         val out = val::object();
-        out.set("width", image.width);
-        out.set("height", image.height);
-        out.set("originX", image.origin_x);
-        out.set("originY", image.origin_y);
-        out.set("resolution", image.resolution);
-        out.set("labels", copy_to_js(image.labels, "Int32Array"));
+        out.set("resolution", labels.resolution);
+        out.set("triangleLabels", copy_to_js(labels.triangle_labels, "Int32Array"));
         val regions = val::array();
-        for (const fuckmesh::Region &r : image.regions) {
+        for (const fuckmesh::Region &r : labels.regions) {
             val region = val::object();
             region.set("label", r.label);
-            region.set("areaMm2", r.area_mm2);
-            region.set("centroidX", r.centroid_x);
-            region.set("centroidY", r.centroid_y);
+            region.set("volumeMm3", r.volume_mm3);
+            region.set("centroid", vector3(r.centroid));
             regions.call<void>("push", region);
         }
         out.set("regions", regions);
         return out;
     }
 
-    int find_erosion(int expected_parts, int max_erosion_px, double min_area_mm2)
+    int find_erosion(int expected_parts, int max_erosion_voxels, double min_volume_mm3)
     {
-        return m_splitter.find_erosion(std::size_t(expected_parts), max_erosion_px, min_area_mm2);
+        return m_splitter.find_erosion(std::size_t(expected_parts), max_erosion_voxels, min_volume_mm3);
     }
 
     val extract(const val &part_of_label, int part_count)

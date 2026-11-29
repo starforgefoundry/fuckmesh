@@ -3,236 +3,215 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 namespace fuckmesh {
 
 namespace {
 
-constexpr double PADDING_MM     = 10.;
-constexpr int    MAX_IMAGE_SIDE = 4096;
-constexpr int32_t EMPTY         = 0;
+// Larger meshes get coarser voxels; a grid this size holds about 200 MB while labelling.
+constexpr std::size_t MAX_VOXELS     = std::size_t(1) << 24;
+constexpr double      VOXEL_GROWTH   = 1.05;
+// An empty border lets the outside flood reach around everything.
+constexpr int         PADDING_VOXELS = 2;
+// Samples this close leave no voxel the surface passes through unmarked, short of grazing its corner.
+constexpr double      SAMPLES_PER_VOXEL = 3.;
+constexpr int32_t     EMPTY          = 0;
+constexpr int32_t     TOO_SMALL      = -1;
+constexpr uint16_t    MAX_DEPTH      = std::numeric_limits<uint16_t>::max();
 
-constexpr std::array<std::array<int, 2>, 4> NEIGHBOURS{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+using Point    = std::array<double, AXES>;
+using Triangle = std::array<Point, VERTICES_PER_TRIANGLE>;
 
-struct Grid
+Point vertex(const IndexedMesh &mesh, std::size_t triangle, std::size_t corner)
 {
-    int width, height;
-    std::size_t at(int x, int y) const { return std::size_t(y) * width + x; }
-    bool inside(int x, int y) const { return x >= 0 && y >= 0 && x < width && y < height; }
-};
-
-void mark(std::vector<uint8_t> &image, const Grid &g, int x, int y)
-{
-    if (g.inside(x, y))
-        image[g.at(x, y)] = 1;
+    const float *v = &mesh.vertices[std::size_t(mesh.indices[triangle * VERTICES_PER_TRIANGLE + corner]) * AXES];
+    return {v[0], v[1], v[2]};
 }
 
-// Thin and vertical triangles cover no pixel centre, so the edges are drawn as well as the interior.
-void draw_line(std::vector<uint8_t> &image, const Grid &g, double x0, double y0, double x1, double y1)
-{
-    const int steps = std::max(1, int(std::ceil(std::max(std::abs(x1 - x0), std::abs(y1 - y0)))));
-    for (int i = 0; i <= steps; ++i) {
-        const double t = double(i) / steps;
-        mark(image, g, int(std::floor(x0 + (x1 - x0) * t)), int(std::floor(y0 + (y1 - y0) * t)));
-    }
-}
+double distance(const Point &a, const Point &b) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
-void fill_triangle(std::vector<uint8_t> &image, const Grid &g, const std::array<std::array<double, 2>, 3> &p)
+VoxelGrid grid_for(const Bounds &b, double resolution_mm)
 {
-    for (std::size_t k = 0; k < 3; ++k)
-        draw_line(image, g, p[k][0], p[k][1], p[(k + 1) % 3][0], p[(k + 1) % 3][1]);
-    const auto edge = [](const std::array<double, 2> &a, const std::array<double, 2> &b, double x, double y) {
-        return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    // Sizes are counted in doubles, so a grid too large for size_t or int is coarsened rather than wrapped.
+    const auto voxels_along = [&](std::size_t axis, double resolution) {
+        return std::max(1., std::ceil((b.max[axis] - b.min[axis]) / resolution)) + 2 * PADDING_VOXELS;
     };
-    const double area = edge(p[0], p[1], p[2][0], p[2][1]);
-    if (area == 0.)
-        return;
-    const int x_lo = std::max(0, int(std::floor(std::min({p[0][0], p[1][0], p[2][0]}))));
-    const int x_hi = std::min(g.width - 1, int(std::ceil(std::max({p[0][0], p[1][0], p[2][0]}))));
-    const int y_lo = std::max(0, int(std::floor(std::min({p[0][1], p[1][1], p[2][1]}))));
-    const int y_hi = std::min(g.height - 1, int(std::ceil(std::max({p[0][1], p[1][1], p[2][1]}))));
-    for (int y = y_lo; y <= y_hi; ++y)
-        for (int x = x_lo; x <= x_hi; ++x) {
-            const double cx = x + 0.5, cy = y + 0.5;
-            const double w0 = edge(p[1], p[2], cx, cy) * area, w1 = edge(p[2], p[0], cx, cy) * area, w2 = edge(p[0], p[1], cx, cy) * area;
-            if (w0 >= 0 && w1 >= 0 && w2 >= 0)
-                image[g.at(x, y)] = 1;
-        }
+    const auto voxels = [&](double resolution) { return voxels_along(0, resolution) * voxels_along(1, resolution) * voxels_along(2, resolution); };
+    VoxelGrid g;
+    g.resolution = resolution_mm;
+    while (voxels(g.resolution) > double(MAX_VOXELS))
+        g.resolution *= VOXEL_GROWTH;
+    for (std::size_t a = 0; a < AXES; ++a) {
+        g.size[a]   = int(voxels_along(a, g.resolution));
+        g.origin[a] = b.min[a] - PADDING_VOXELS * g.resolution;
+    }
+    return g;
 }
 
-// Everything the outside cannot reach becomes footprint, so lattices become solid shapes and holes close.
-void fill_holes(std::vector<uint8_t> &image, const Grid &g)
+template<class Visit> void for_each_neighbour(const VoxelGrid &g, uint32_t i, Visit &&visit)
 {
-    std::vector<uint8_t> outside(image.size(), 0);
-    std::vector<std::size_t> stack;
-    const auto push = [&](int x, int y) {
-        const std::size_t i = g.at(x, y);
-        if (!image[i] && !outside[i]) {
-            outside[i] = 1;
-            stack.push_back(i);
-        }
-    };
-    for (int x = 0; x < g.width; ++x) {
-        push(x, 0);
-        push(x, g.height - 1);
+    const int x = int(i % uint32_t(g.size[0]));
+    const int y = int(i / uint32_t(g.size[0]) % uint32_t(g.size[1]));
+    const int z = int(i / (uint32_t(g.size[0]) * uint32_t(g.size[1])));
+    const uint32_t row = uint32_t(g.size[0]), slice = uint32_t(g.size[0]) * uint32_t(g.size[1]);
+    if (x > 0) visit(i - 1);
+    if (x + 1 < g.size[0]) visit(i + 1);
+    if (y > 0) visit(i - row);
+    if (y + 1 < g.size[1]) visit(i + row);
+    if (z > 0) visit(i - slice);
+    if (z + 1 < g.size[2]) visit(i + slice);
+}
+
+Point lerp(const Point &a, const Point &b, double t) { return {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t}; }
+
+// Marks rows of points parallel to the longest edge, rows and points no further apart than a sample step.
+// The count follows the triangle's area, so long flat triangles stay cheap.
+void mark_triangle(std::vector<uint8_t> &solid, const VoxelGrid &g, const Triangle &t)
+{
+    const double step = g.resolution / SAMPLES_PER_VOXEL;
+    std::size_t longest = 0;
+    for (std::size_t k = 1; k < VERTICES_PER_TRIANGLE; ++k)
+        if (distance(t[k], t[(k + 1) % 3]) > distance(t[longest], t[(longest + 1) % 3]))
+            longest = k;
+    const Point &a = t[longest], &b = t[(longest + 1) % 3], &apex = t[(longest + 2) % 3];
+    const double base = distance(a, b);
+    const Point ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, ac{apex[0] - a[0], apex[1] - a[1], apex[2] - a[2]};
+    const double twice_area = std::hypot(ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]);
+    const double height = base > 0. ? twice_area / base : 0.;
+    const int rows = std::max(1, int(std::ceil(height / step)));
+    for (int r = 0; r <= rows; ++r) {
+        const double toward_apex = double(r) / rows;
+        const Point start = lerp(a, apex, toward_apex), end = lerp(b, apex, toward_apex);
+        const int points = std::max(1, int(std::ceil(distance(start, end) / step)));
+        for (int i = 0; i <= points; ++i)
+            solid[g.voxel_of(lerp(start, end, double(i) / points))] = 1;
     }
-    for (int y = 0; y < g.height; ++y) {
-        push(0, y);
-        push(g.width - 1, y);
-    }
+}
+
+// Everything the outside cannot reach becomes solid, so closed shells fill in.
+void fill_interior(std::vector<uint8_t> &solid, const VoxelGrid &g)
+{
+    std::vector<uint8_t> outside(solid.size(), 0);
+    std::vector<uint32_t> stack{0};
+    outside[0] = 1;
     while (!stack.empty()) {
-        const std::size_t i = stack.back();
+        const uint32_t i = stack.back();
         stack.pop_back();
-        const int x = int(i % g.width), y = int(i / g.width);
-        for (const auto &[dx, dy] : NEIGHBOURS)
-            if (g.inside(x + dx, y + dy))
-                push(x + dx, y + dy);
+        for_each_neighbour(g, i, [&](uint32_t n) {
+            if (!solid[n] && !outside[n]) {
+                outside[n] = 1;
+                stack.push_back(n);
+            }
+        });
     }
-    for (std::size_t i = 0; i < image.size(); ++i)
-        image[i] = !outside[i];
+    for (std::size_t i = 0; i < solid.size(); ++i)
+        solid[i] = !outside[i];
 }
 
-std::vector<int32_t> city_block_depth(const std::vector<uint8_t> &footprint, const Grid &g)
+std::vector<uint16_t> city_block_depth(const std::vector<uint8_t> &solid, const VoxelGrid &g)
 {
-    constexpr int32_t FAR = std::numeric_limits<int32_t>::max() / 2;
-    std::vector<int32_t> d(footprint.size());
+    std::vector<uint16_t> d(solid.size());
     for (std::size_t i = 0; i < d.size(); ++i)
-        d[i] = footprint[i] ? FAR : 0;
-    for (int y = 0; y < g.height; ++y)
-        for (int x = 0; x < g.width; ++x) {
-            int32_t &v = d[g.at(x, y)];
-            v = std::min({v, x > 0 ? d[g.at(x - 1, y)] + 1 : 1, y > 0 ? d[g.at(x, y - 1)] + 1 : 1});
-        }
-    for (int y = g.height - 1; y >= 0; --y)
-        for (int x = g.width - 1; x >= 0; --x) {
-            int32_t &v = d[g.at(x, y)];
-            v = std::min({v, x + 1 < g.width ? d[g.at(x + 1, y)] + 1 : 1, y + 1 < g.height ? d[g.at(x, y + 1)] + 1 : 1});
-        }
+        d[i] = solid[i] ? MAX_DEPTH : 0;
+    const auto one_further = [](uint16_t depth) { return uint16_t(std::min<int>(depth + 1, MAX_DEPTH)); };
+    const uint32_t row = uint32_t(g.size[0]), slice = uint32_t(g.size[0]) * uint32_t(g.size[1]);
+    for (int z = 0; z < g.size[2]; ++z)
+        for (int y = 0; y < g.size[1]; ++y)
+            for (int x = 0; x < g.size[0]; ++x) {
+                const uint32_t i = g.at(x, y, z);
+                if (x > 0) d[i] = std::min(d[i], one_further(d[i - 1]));
+                if (y > 0) d[i] = std::min(d[i], one_further(d[i - row]));
+                if (z > 0) d[i] = std::min(d[i], one_further(d[i - slice]));
+            }
+    for (int z = g.size[2] - 1; z >= 0; --z)
+        for (int y = g.size[1] - 1; y >= 0; --y)
+            for (int x = g.size[0] - 1; x >= 0; --x) {
+                const uint32_t i = g.at(x, y, z);
+                if (x + 1 < g.size[0]) d[i] = std::min(d[i], one_further(d[i + 1]));
+                if (y + 1 < g.size[1]) d[i] = std::min(d[i], one_further(d[i + row]));
+                if (z + 1 < g.size[2]) d[i] = std::min(d[i], one_further(d[i + slice]));
+            }
     return d;
 }
 
-// For each pixel, the index of the nearest seed pixel (Felzenszwalb and Huttenlocher, by columns then rows).
-std::vector<std::size_t> nearest_seed(const std::vector<int32_t> &seed_labels, const Grid &g)
+// Breadth first from the voxels already in the queue, so each voxel takes the label that reaches it first.
+template<class Allowed> void spread(std::vector<int32_t> &labels, std::vector<uint32_t> &queue, const VoxelGrid &g, Allowed &&allowed)
 {
-    constexpr std::size_t NONE = std::numeric_limits<std::size_t>::max();
-    std::vector<double>      column_distance(seed_labels.size(), std::numeric_limits<double>::infinity());
-    std::vector<std::size_t> column_seed(seed_labels.size(), NONE);
-    for (int x = 0; x < g.width; ++x) {
-        std::size_t last = NONE;
-        for (int y = 0; y < g.height; ++y) {
-            if (seed_labels[g.at(x, y)] != EMPTY)
-                last = g.at(x, y);
-            if (last != NONE) {
-                column_seed[g.at(x, y)]     = last;
-                column_distance[g.at(x, y)] = double(y - int(last / g.width));
+    for (std::size_t head = 0; head < queue.size(); ++head) {
+        const uint32_t i = queue[head];
+        for_each_neighbour(g, i, [&](uint32_t n) {
+            if (labels[n] == EMPTY && allowed(n)) {
+                labels[n] = labels[i];
+                queue.push_back(n);
             }
-        }
-        last = NONE;
-        for (int y = g.height - 1; y >= 0; --y) {
-            if (seed_labels[g.at(x, y)] != EMPTY)
-                last = g.at(x, y);
-            if (last != NONE && double(int(last / g.width) - y) < column_distance[g.at(x, y)]) {
-                column_seed[g.at(x, y)]     = last;
-                column_distance[g.at(x, y)] = double(int(last / g.width) - y);
-            }
-        }
+        });
     }
-
-    std::vector<std::size_t> nearest(seed_labels.size(), NONE);
-    std::vector<int>    sites(g.width);
-    std::vector<double> bounds(g.width + 1);
-    for (int y = 0; y < g.height; ++y) {
-        const auto f = [&](int x) { return column_distance[g.at(x, y)] * column_distance[g.at(x, y)]; };
-        const auto meet = [&](int a, int b) { return ((f(b) + double(b) * b) - (f(a) + double(a) * a)) / (2. * (b - a)); };
-        int count = 0;
-        for (int x = 0; x < g.width; ++x) {
-            if (column_seed[g.at(x, y)] == NONE)
-                continue;
-            while (count > 0 && meet(sites[count - 1], x) <= bounds[count - 1])
-                --count;
-            bounds[count] = count == 0 ? -std::numeric_limits<double>::infinity() : meet(sites[count - 1], x);
-            sites[count++] = x;
-        }
-        if (count == 0)
-            continue;
-        bounds[count] = std::numeric_limits<double>::infinity();
-        int k = 0;
-        for (int x = 0; x < g.width; ++x) {
-            while (bounds[k + 1] < x)
-                ++k;
-            nearest[g.at(x, y)] = column_seed[g.at(sites[k], y)];
-        }
-    }
-    return nearest;
 }
 
 } // namespace
 
-PartSplitter::PartSplitter(IndexedMesh mesh, double resolution_mm) : m_mesh(std::move(mesh))
+uint32_t VoxelGrid::voxel_of(const std::array<double, AXES> &p) const
 {
-    const Bounds b = bounds_of(m_mesh);
-    const double span = std::max(b.max[0] - b.min[0], b.max[1] - b.min[1]) + 2. * PADDING_MM;
-    m_resolution = std::max(resolution_mm, span / MAX_IMAGE_SIDE);
-    m_origin_x   = b.min[0] - PADDING_MM;
-    m_origin_y   = b.min[1] - PADDING_MM;
-    m_width      = int(std::ceil((b.max[0] - b.min[0] + 2. * PADDING_MM) / m_resolution));
-    m_height     = int(std::ceil((b.max[1] - b.min[1] + 2. * PADDING_MM) / m_resolution));
-
-    const Grid g{m_width, m_height};
-    m_footprint.assign(std::size_t(m_width) * m_height, 0);
-    for (std::size_t t = 0; t < m_mesh.triangle_count(); ++t) {
-        std::array<std::array<double, 2>, 3> p;
-        for (std::size_t k = 0; k < 3; ++k) {
-            const float *v = &m_mesh.vertices[std::size_t(m_mesh.indices[t * 3 + k]) * AXES];
-            p[k] = {(v[0] - m_origin_x) / m_resolution, (v[1] - m_origin_y) / m_resolution};
-        }
-        fill_triangle(m_footprint, g, p);
-    }
-    fill_holes(m_footprint, g);
-    m_depth = city_block_depth(m_footprint, g);
+    std::array<int, AXES> c;
+    for (std::size_t a = 0; a < AXES; ++a)
+        c[a] = std::clamp(int(std::floor((p[a] - origin[a]) / resolution)), 0, size[a] - 1);
+    return at(c[0], c[1], c[2]);
 }
 
-std::vector<int32_t> PartSplitter::seeds(int erosion_px, double min_area_mm2, std::vector<Region> &regions) const
+PartSplitter::PartSplitter(IndexedMesh mesh, double resolution_mm) : m_mesh(std::move(mesh))
 {
-    const Grid g{m_width, m_height};
-    const double pixel_area = m_resolution * m_resolution;
+    m_grid = grid_for(bounds_of(m_mesh), resolution_mm);
+    m_solid.assign(m_grid.count(), 0);
+    m_triangle_voxel.resize(m_mesh.triangle_count());
+    for (std::size_t t = 0; t < m_mesh.triangle_count(); ++t) {
+        const Triangle p{vertex(m_mesh, t, 0), vertex(m_mesh, t, 1), vertex(m_mesh, t, 2)};
+        mark_triangle(m_solid, m_grid, p);
+        m_triangle_voxel[t] = m_grid.voxel_of({(p[0][0] + p[1][0] + p[2][0]) / 3., (p[0][1] + p[1][1] + p[2][1]) / 3., (p[0][2] + p[1][2] + p[2][2]) / 3.});
+        m_solid[m_triangle_voxel[t]] = 1;
+    }
+    fill_interior(m_solid, m_grid);
+    m_depth = city_block_depth(m_solid, m_grid);
+}
+
+std::vector<int32_t> PartSplitter::seeds(int erosion_voxels, double min_volume_mm3, std::vector<Region> &regions) const
+{
+    const double voxel_volume = std::pow(m_grid.resolution, 3);
     std::vector<int32_t> labels(m_depth.size(), EMPTY);
-    std::vector<std::size_t> stack, pixels;
+    std::vector<uint32_t> stack, voxels;
+    const auto inside = [&](uint32_t i) { return m_depth[i] > erosion_voxels; };
     int32_t next = 1;
-    for (std::size_t start = 0; start < labels.size(); ++start) {
-        if (labels[start] != EMPTY || m_depth[start] <= erosion_px)
+    for (uint32_t start = 0; start < labels.size(); ++start) {
+        if (labels[start] != EMPTY || !inside(start))
             continue;
-        pixels.clear();
+        voxels.clear();
         labels[start] = next;
         stack.push_back(start);
         while (!stack.empty()) {
-            const std::size_t i = stack.back();
+            const uint32_t i = stack.back();
             stack.pop_back();
-            pixels.push_back(i);
-            const int x = int(i % m_width), y = int(i / m_width);
-            for (const auto &[dx, dy] : NEIGHBOURS) {
-                if (!g.inside(x + dx, y + dy))
-                    continue;
-                const std::size_t n = g.at(x + dx, y + dy);
-                if (labels[n] == EMPTY && m_depth[n] > erosion_px) {
+            voxels.push_back(i);
+            for_each_neighbour(m_grid, i, [&](uint32_t n) {
+                if (labels[n] == EMPTY && inside(n)) {
                     labels[n] = next;
                     stack.push_back(n);
                 }
-            }
+            });
         }
-        if (double(pixels.size()) * pixel_area <= min_area_mm2) {
-            for (std::size_t i : pixels)
-                labels[i] = -1;
+        if (double(voxels.size()) * voxel_volume <= min_volume_mm3) {
+            for (uint32_t i : voxels)
+                labels[i] = TOO_SMALL;
             continue;
         }
-        Region r{next, 0., 0., 0.};
-        for (std::size_t i : pixels) {
-            r.centroid_x += m_origin_x + (double(i % m_width) + 0.5) * m_resolution;
-            r.centroid_y += m_origin_y + (double(i / m_width) + 0.5) * m_resolution;
+        Region r{next, 0., {}};
+        for (uint32_t i : voxels) {
+            const uint32_t x = i % uint32_t(m_grid.size[0]), y = i / uint32_t(m_grid.size[0]) % uint32_t(m_grid.size[1]),
+                           z = i / (uint32_t(m_grid.size[0]) * uint32_t(m_grid.size[1]));
+            r.centroid[0] += m_grid.origin[0] + (x + 0.5) * m_grid.resolution;
+            r.centroid[1] += m_grid.origin[1] + (y + 0.5) * m_grid.resolution;
+            r.centroid[2] += m_grid.origin[2] + (z + 0.5) * m_grid.resolution;
         }
-        r.centroid_x /= double(pixels.size());
-        r.centroid_y /= double(pixels.size());
+        for (double &c : r.centroid)
+            c /= double(voxels.size());
         regions.push_back(r);
         ++next;
     }
@@ -241,37 +220,44 @@ std::vector<int32_t> PartSplitter::seeds(int erosion_px, double min_area_mm2, st
     return labels;
 }
 
-void PartSplitter::grow(const std::vector<int32_t> &seed_labels)
+// Regions grow through the solid first, so a part does not claim a neighbour across a gap.
+// Solid left unreached, such as regions under the minimum volume, then joins the nearest region across the gap.
+void PartSplitter::grow(std::vector<int32_t> &labels) const
 {
-    const std::vector<std::size_t> nearest = nearest_seed(seed_labels, Grid{m_width, m_height});
-    m_grown.assign(seed_labels.size(), EMPTY);
-    for (std::size_t i = 0; i < nearest.size(); ++i)
-        if (nearest[i] != std::numeric_limits<std::size_t>::max())
-            m_grown[i] = seed_labels[nearest[i]];
+    std::vector<uint32_t> queue;
+    for (uint32_t i = 0; i < labels.size(); ++i)
+        if (labels[i] != EMPTY)
+            queue.push_back(i);
+    spread(labels, queue, m_grid, [&](uint32_t n) { return m_solid[n] != 0; });
+    const bool all_reached = std::all_of(m_triangle_voxel.begin(), m_triangle_voxel.end(), [&](uint32_t v) { return labels[v] != EMPTY; });
+    if (!all_reached)
+        spread(labels, queue, m_grid, [](uint32_t) { return true; });
 }
 
-LabelImage PartSplitter::label(int erosion_px, double min_area_mm2)
+PartLabels PartSplitter::label(int erosion_voxels, double min_volume_mm3)
 {
-    LabelImage image{m_width, m_height, m_origin_x, m_origin_y, m_resolution, {}, {}};
-    grow(seeds(erosion_px, min_area_mm2, image.regions));
-    image.labels = m_grown;
-    for (std::size_t i = 0; i < image.labels.size(); ++i)
-        if (!m_footprint[i])
-            image.labels[i] = EMPTY;
-    // The area a part ends up with, rather than the area of its shrunk seed.
-    std::vector<std::size_t> pixels(image.regions.size() + 1, 0);
-    for (int32_t l : image.labels)
-        ++pixels[std::size_t(l)];
-    for (Region &r : image.regions)
-        r.area_mm2 = double(pixels[std::size_t(r.label)]) * m_resolution * m_resolution;
-    return image;
+    PartLabels out{m_grid.resolution, {}, {}};
+    std::vector<int32_t> labels = seeds(erosion_voxels, min_volume_mm3, out.regions);
+    grow(labels);
+    m_triangle_labels.resize(m_triangle_voxel.size());
+    for (std::size_t t = 0; t < m_triangle_voxel.size(); ++t)
+        m_triangle_labels[t] = labels[m_triangle_voxel[t]];
+    out.triangle_labels = m_triangle_labels;
+    // The volume a part ends up with, rather than the volume of its shrunk seed.
+    std::vector<std::size_t> voxels(out.regions.size() + 1, 0);
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        if (m_solid[i])
+            ++voxels[std::size_t(labels[i])];
+    for (Region &r : out.regions)
+        r.volume_mm3 = double(voxels[std::size_t(r.label)]) * std::pow(m_grid.resolution, 3);
+    return out;
 }
 
-int PartSplitter::find_erosion(std::size_t expected_parts, int max_erosion_px, double min_area_mm2)
+int PartSplitter::find_erosion(std::size_t expected_parts, int max_erosion_voxels, double min_volume_mm3) const
 {
-    for (int erosion = 0; erosion <= max_erosion_px; ++erosion) {
+    for (int erosion = 0; erosion <= max_erosion_voxels; ++erosion) {
         std::vector<Region> regions;
-        seeds(erosion, min_area_mm2, regions);
+        seeds(erosion, min_volume_mm3, regions);
         if (regions.size() == expected_parts)
             return erosion;
     }
@@ -281,18 +267,8 @@ int PartSplitter::find_erosion(std::size_t expected_parts, int max_erosion_px, d
 std::vector<IndexedMesh> PartSplitter::extract(const std::vector<int32_t> &part_of_label, int part_count) const
 {
     std::vector<std::vector<std::size_t>> faces(std::size_t(std::max(part_count, 0)));
-    if (m_grown.empty())
-        return {};
-    for (std::size_t t = 0; t < m_mesh.triangle_count(); ++t) {
-        double cx = 0., cy = 0.;
-        for (std::size_t k = 0; k < 3; ++k) {
-            const float *v = &m_mesh.vertices[std::size_t(m_mesh.indices[t * 3 + k]) * AXES];
-            cx += v[0] / 3.;
-            cy += v[1] / 3.;
-        }
-        const int x = std::clamp(int((cx - m_origin_x) / m_resolution), 0, m_width - 1);
-        const int y = std::clamp(int((cy - m_origin_y) / m_resolution), 0, m_height - 1);
-        const int32_t label = m_grown[std::size_t(y) * m_width + x];
+    for (std::size_t t = 0; t < m_triangle_labels.size(); ++t) {
+        const int32_t label = m_triangle_labels[t];
         if (label <= EMPTY || std::size_t(label) >= part_of_label.size())
             continue;
         if (const int32_t part = part_of_label[std::size_t(label)]; part >= 0 && part < part_count)

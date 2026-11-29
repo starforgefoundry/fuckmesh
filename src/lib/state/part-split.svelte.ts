@@ -1,22 +1,22 @@
 import type { Engine } from '../engine/engine';
-import type { LabelImage, MeshData } from '../mesh/types';
+import type { MeshData, PartLabels } from '../mesh/types';
 
 const RESOLUTION_MM = 0.5;
-const DEFAULT_MIN_AREA_MM2 = 500;
-export const MAX_EROSION_PX = 60;
+const DEFAULT_MIN_VOLUME_MM3 = 1000;
+export const MAX_EROSION_VOXELS = 60;
 const NO_PART = -1;
 
 /** Labels of one part; the first label stands for the group. */
 type Group = number[];
 
 /**
- * Finds the parts of a plate from above and lets the user merge regions that belong together.
+ * Finds the parts in a mesh and lets the user merge regions that belong together.
  * See native/src/part_split.hpp for how regions are found.
  */
 export class PartSplitManager {
-	image = $state.raw<LabelImage | null>(null);
-	erosionPx = $state(0);
-	minAreaMm2 = $state(DEFAULT_MIN_AREA_MM2);
+	labels = $state.raw<PartLabels | null>(null);
+	erosionVoxels = $state(0);
+	minVolumeMm3 = $state(DEFAULT_MIN_VOLUME_MM3);
 	expectedParts = $state<number | null>(null);
 	groups = $state.raw<Group[]>([]);
 	/** Region clicked first, waiting for the region to merge it with. */
@@ -24,8 +24,8 @@ export class PartSplitManager {
 	busy = $state(false);
 	error = $state<string | null>(null);
 
-	resolution = $derived(this.image?.resolution ?? RESOLUTION_MM);
-	erosionMm = $derived(this.erosionPx * this.resolution);
+	resolution = $derived(this.labels?.resolution ?? RESOLUTION_MM);
+	erosionMm = $derived(this.erosionVoxels * this.resolution);
 
 	private latestRequest: object | null = null;
 
@@ -48,32 +48,32 @@ export class PartSplitManager {
 		const request = {};
 		this.latestRequest = request;
 		this.busy = true;
-		const image = await this.engine.labelParts(this.sessionId, this.erosionPx, this.minAreaMm2);
+		const labels = await this.engine.labelParts(this.sessionId, this.erosionVoxels, this.minVolumeMm3);
 		if (this.latestRequest !== request) return;
-		this.image = image;
-		this.groups = image.regions.map((r) => [r.label]);
+		this.labels = labels;
+		this.groups = labels.regions.map((r) => [r.label]);
 		this.pendingLabel = null;
 		this.busy = false;
 	}
 
-	async setErosion(erosionPx: number) {
-		this.erosionPx = erosionPx;
+	async setErosion(erosionVoxels: number) {
+		this.erosionVoxels = erosionVoxels;
 		await this.relabel();
 	}
 
-	async setMinArea(minAreaMm2: number) {
-		this.minAreaMm2 = minAreaMm2;
+	async setMinVolume(minVolumeMm3: number) {
+		this.minVolumeMm3 = minVolumeMm3;
 		await this.relabel();
 	}
 
-	/** Shrinks the footprint just enough to give the expected number of parts. */
+	/** Shrinks the solid just enough to give the expected number of parts. */
 	async findExpected() {
 		if (!this.expectedParts) return;
 		this.error = null;
 		this.busy = true;
-		const erosion = await this.engine.findErosion(this.sessionId, this.expectedParts, MAX_EROSION_PX, this.minAreaMm2);
+		const erosion = await this.engine.findErosion(this.sessionId, this.expectedParts, MAX_EROSION_VOXELS, this.minVolumeMm3);
 		if (erosion < 0) {
-			this.error = `No shrink up to ${MAX_EROSION_PX * this.resolution} mm separates ${this.expectedParts} parts. Lower the minimum area, or merge regions by hand.`;
+			this.error = `No shrink up to ${(MAX_EROSION_VOXELS * this.resolution).toFixed(0)} mm separates ${this.expectedParts} parts. Lower the minimum volume, or merge regions by hand.`;
 			this.busy = false;
 			return;
 		}
@@ -99,12 +99,12 @@ export class PartSplitManager {
 	}
 
 	resetMerges() {
-		this.groups = (this.image?.regions ?? []).map((r) => [r.label]);
+		this.groups = (this.labels?.regions ?? []).map((r) => [r.label]);
 		this.pendingLabel = null;
 	}
 
 	async extract(): Promise<MeshData[]> {
-		const regions = this.image?.regions ?? [];
+		const regions = this.labels?.regions ?? [];
 		const partOfLabel = new Int32Array(regions.length + 1).fill(NO_PART);
 		this.groups.forEach((group, part) => group.forEach((label) => (partOfLabel[label] = part)));
 		return this.engine.extractParts(this.sessionId, partOfLabel, this.groups.length);
