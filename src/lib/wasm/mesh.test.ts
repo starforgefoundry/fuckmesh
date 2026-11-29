@@ -153,6 +153,22 @@ describe('PartSplitter', () => {
 		splitter.delete();
 	});
 
+	it('voxelizes a long flat triangle quickly', () => {
+		const flat = wasm.indexSoup(new Float32Array([0, 0, 0, 300_000, 0, 0, 150_000, 0.001, 0]));
+		const started = performance.now();
+		const splitter = new wasm.PartSplitter(flat, 0.5);
+		expect(performance.now() - started).toBeLessThan(5_000);
+		splitter.delete();
+	});
+
+	it('coarsens voxels for a mesh whose fine grid has more voxels than 32 bits can count', () => {
+		const splitter = new wasm.PartSplitter(wasm.indexSoup(boxSoup([0, 0, 0], [1022, 1022, 510])), 0.5);
+		const labels = splitter.label(0, 100);
+		expect(labels.resolution).toBeGreaterThan(0.5);
+		expect(labels.regions).toHaveLength(1);
+		splitter.delete();
+	});
+
 	it('gives every triangle a part, even in regions under the minimum volume', () => {
 		const withSpeck = wasm.indexSoup(concatSoups(boxSoup([0, 0, 0], [40, 40, 5]), boxSoup([0, 0, 10], [1, 1, 11])));
 		const splitter = new wasm.PartSplitter(withSpeck, 0.5);

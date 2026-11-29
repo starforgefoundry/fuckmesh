@@ -19,7 +19,8 @@ constexpr int32_t     EMPTY          = 0;
 constexpr int32_t     TOO_SMALL      = -1;
 constexpr uint16_t    MAX_DEPTH      = std::numeric_limits<uint16_t>::max();
 
-using Point = std::array<double, AXES>;
+using Point    = std::array<double, AXES>;
+using Triangle = std::array<Point, VERTICES_PER_TRIANGLE>;
 
 Point vertex(const IndexedMesh &mesh, std::size_t triangle, std::size_t corner)
 {
@@ -31,16 +32,19 @@ double distance(const Point &a, const Point &b) { return std::hypot(a[0] - b[0],
 
 VoxelGrid grid_for(const Bounds &b, double resolution_mm)
 {
+    // Sizes are counted in doubles, so a grid too large for size_t or int is coarsened rather than wrapped.
+    const auto voxels_along = [&](std::size_t axis, double resolution) {
+        return std::max(1., std::ceil((b.max[axis] - b.min[axis]) / resolution)) + 2 * PADDING_VOXELS;
+    };
+    const auto voxels = [&](double resolution) { return voxels_along(0, resolution) * voxels_along(1, resolution) * voxels_along(2, resolution); };
     VoxelGrid g;
     g.resolution = resolution_mm;
-    const auto fit = [&] {
-        for (std::size_t a = 0; a < AXES; ++a) {
-            g.size[a]   = std::max(1, int(std::ceil((b.max[a] - b.min[a]) / g.resolution))) + 2 * PADDING_VOXELS;
-            g.origin[a] = b.min[a] - PADDING_VOXELS * g.resolution;
-        }
-    };
-    for (fit(); g.count() > MAX_VOXELS; fit())
+    while (voxels(g.resolution) > double(MAX_VOXELS))
         g.resolution *= VOXEL_GROWTH;
+    for (std::size_t a = 0; a < AXES; ++a) {
+        g.size[a]   = int(voxels_along(a, g.resolution));
+        g.origin[a] = b.min[a] - PADDING_VOXELS * g.resolution;
+    }
     return g;
 }
 
@@ -58,26 +62,30 @@ template<class Visit> void for_each_neighbour(const VoxelGrid &g, uint32_t i, Vi
     if (z + 1 < g.size[2]) visit(i + slice);
 }
 
-// Marks a lattice of points over the triangle, laid along the two edges from the corner that needs the fewest.
-void mark_triangle(std::vector<uint8_t> &solid, const VoxelGrid &g, const std::array<Point, VERTICES_PER_TRIANGLE> &p)
+Point lerp(const Point &a, const Point &b, double t) { return {a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t}; }
+
+// Marks rows of points parallel to the longest edge, rows and points no further apart than a sample step.
+// The count follows the triangle's area, so long flat triangles stay cheap.
+void mark_triangle(std::vector<uint8_t> &solid, const VoxelGrid &g, const Triangle &t)
 {
     const double step = g.resolution / SAMPLES_PER_VOXEL;
-    std::size_t best = 0;
-    std::array<int, VERTICES_PER_TRIANGLE> along{}, across{};
-    for (std::size_t k = 0; k < VERTICES_PER_TRIANGLE; ++k) {
-        along[k]  = std::max(1, int(std::ceil(distance(p[k], p[(k + 1) % 3]) / step)));
-        across[k] = std::max(1, int(std::ceil(distance(p[k], p[(k + 2) % 3]) / step)));
-        if (double(along[k]) * across[k] < double(along[best]) * across[best])
-            best = k;
+    std::size_t longest = 0;
+    for (std::size_t k = 1; k < VERTICES_PER_TRIANGLE; ++k)
+        if (distance(t[k], t[(k + 1) % 3]) > distance(t[longest], t[(longest + 1) % 3]))
+            longest = k;
+    const Point &a = t[longest], &b = t[(longest + 1) % 3], &apex = t[(longest + 2) % 3];
+    const double base = distance(a, b);
+    const Point ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, ac{apex[0] - a[0], apex[1] - a[1], apex[2] - a[2]};
+    const double twice_area = std::hypot(ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]);
+    const double height = base > 0. ? twice_area / base : 0.;
+    const int rows = std::max(1, int(std::ceil(height / step)));
+    for (int r = 0; r <= rows; ++r) {
+        const double toward_apex = double(r) / rows;
+        const Point start = lerp(a, apex, toward_apex), end = lerp(b, apex, toward_apex);
+        const int points = std::max(1, int(std::ceil(distance(start, end) / step)));
+        for (int i = 0; i <= points; ++i)
+            solid[g.voxel_of(lerp(start, end, double(i) / points))] = 1;
     }
-    const Point &o = p[best], &u = p[(best + 1) % 3], &v = p[(best + 2) % 3];
-    const int nu = along[best], nv = across[best];
-    for (int i = 0; i <= nu; ++i)
-        for (int j = 0; j <= nv && double(i) / nu + double(j) / nv <= 1.; ++j) {
-            const double s = double(i) / nu, t = double(j) / nv;
-            solid[g.voxel_of({o[0] + (u[0] - o[0]) * s + (v[0] - o[0]) * t, o[1] + (u[1] - o[1]) * s + (v[1] - o[1]) * t,
-                              o[2] + (u[2] - o[2]) * s + (v[2] - o[2]) * t})] = 1;
-        }
 }
 
 // Everything the outside cannot reach becomes solid, so closed shells fill in.
@@ -156,7 +164,7 @@ PartSplitter::PartSplitter(IndexedMesh mesh, double resolution_mm) : m_mesh(std:
     m_solid.assign(m_grid.count(), 0);
     m_triangle_voxel.resize(m_mesh.triangle_count());
     for (std::size_t t = 0; t < m_mesh.triangle_count(); ++t) {
-        const std::array<Point, VERTICES_PER_TRIANGLE> p{vertex(m_mesh, t, 0), vertex(m_mesh, t, 1), vertex(m_mesh, t, 2)};
+        const Triangle p{vertex(m_mesh, t, 0), vertex(m_mesh, t, 1), vertex(m_mesh, t, 2)};
         mark_triangle(m_solid, m_grid, p);
         m_triangle_voxel[t] = m_grid.voxel_of({(p[0][0] + p[1][0] + p[2][0]) / 3., (p[0][1] + p[1][1] + p[2][1]) / 3., (p[0][2] + p[1][2] + p[2][2]) / 3.});
         m_solid[m_triangle_voxel[t]] = 1;

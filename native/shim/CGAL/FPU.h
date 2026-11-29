@@ -73,7 +73,8 @@ inline double mul_up(double a, double b)
     error += high_low;
     error += low_high;
     error += low_low;
-    return error > 0. ? next_up(product) : product;
+    // Near the largest double the split halves can overflow, which leaves the error unknown.
+    return !std::isfinite(error) || error > 0. ? next_up(product) : product;
 }
 
 inline double square_up(double a) { return mul_up(a, a); }
