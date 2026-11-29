@@ -2,6 +2,7 @@
 
 #include "mesh.hpp"
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -9,54 +10,56 @@ namespace fuckmesh {
 
 struct Region
 {
-    int32_t label      = 0;
-    double  area_mm2   = 0.;
-    double  centroid_x = 0.;
-    double  centroid_y = 0.;
+    int32_t                  label      = 0;
+    double                   volume_mm3 = 0.;
+    std::array<double, AXES> centroid{};
 };
 
-// A top-down view of the mesh, one label per pixel; 0 is empty.
-struct LabelImage
+struct PartLabels
 {
-    int                  width      = 0;
-    int                  height     = 0;
-    double               origin_x   = 0.;
-    double               origin_y   = 0.;
-    double               resolution = 0.; // mm per pixel
-    std::vector<int32_t> labels;
+    double               resolution = 0.; // mm per voxel side
+    std::vector<int32_t> triangle_labels; // one per triangle, 0 when no region reached it
     std::vector<Region>  regions;
 };
 
-// Splits plates of separate parts laid out side by side, when the mesh is too broken to split by connectivity.
-// Parts are found from above: the footprint is shrunk until the parts come apart, then grown back.
+struct VoxelGrid
+{
+    std::array<double, AXES> origin{};
+    std::array<int, AXES>    size{};
+    double                   resolution = 0.;
+
+    std::size_t count() const { return std::size_t(size[0]) * size[1] * size[2]; }
+    uint32_t    at(int x, int y, int z) const { return uint32_t((std::size_t(z) * size[1] + y) * size[0] + x); }
+    uint32_t    voxel_of(const std::array<double, AXES> &p) const;
+};
+
+// Splits a file of separate parts, when the mesh is too broken to split by connectivity.
+// The mesh is filled in as voxels, shrunk until touching parts come apart, then grown back.
 class PartSplitter
 {
 public:
     PartSplitter(IndexedMesh mesh, double resolution_mm);
 
-    double resolution() const { return m_resolution; }
+    double resolution() const { return m_grid.resolution; }
 
-    LabelImage label(int erosion_px, double min_area_mm2);
+    PartLabels label(int erosion_voxels, double min_volume_mm3);
 
-    // The smallest erosion that gives expected_parts regions, or -1 if none up to max_erosion_px does.
-    int find_erosion(std::size_t expected_parts, int max_erosion_px, double min_area_mm2);
+    // The smallest erosion that gives expected_parts regions, or -1 if none up to max_erosion_voxels does.
+    int find_erosion(std::size_t expected_parts, int max_erosion_voxels, double min_volume_mm3) const;
 
-    // Uses the regions of the last label() call; part_of_label maps each label to its part, or -1 to drop it.
+    // Uses the labels of the last label() call; part_of_label maps each label to its part, or -1 to drop it.
     std::vector<IndexedMesh> extract(const std::vector<int32_t> &part_of_label, int part_count) const;
 
 private:
-    std::vector<int32_t> seeds(int erosion_px, double min_area_mm2, std::vector<Region> &regions) const;
-    void                 grow(const std::vector<int32_t> &seed_labels);
+    std::vector<int32_t> seeds(int erosion_voxels, double min_volume_mm3, std::vector<Region> &regions) const;
+    void                 grow(std::vector<int32_t> &labels) const;
 
     IndexedMesh           m_mesh;
-    double                m_resolution;
-    double                m_origin_x = 0.;
-    double                m_origin_y = 0.;
-    int                   m_width    = 0;
-    int                   m_height   = 0;
-    std::vector<uint8_t>  m_footprint; // filled outline from above
-    std::vector<int32_t>  m_depth;     // city-block distance to the nearest pixel outside the footprint
-    std::vector<int32_t>  m_grown;     // nearest region of the last label() call, over the whole image
+    VoxelGrid             m_grid;
+    std::vector<uint8_t>  m_solid;           // surface voxels and everything the outside cannot reach
+    std::vector<uint16_t> m_depth;           // city-block distance to the nearest voxel outside, saturating
+    std::vector<uint32_t> m_triangle_voxel;  // voxel under each triangle's centroid
+    std::vector<int32_t>  m_triangle_labels; // from the last label() call
 };
 
 } // namespace fuckmesh

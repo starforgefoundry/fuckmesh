@@ -52,19 +52,14 @@ export interface PlateSplit {
 
 export interface Region {
 	label: number;
-	areaMm2: number;
-	centroidX: number;
-	centroidY: number;
+	volumeMm3: number;
+	centroid: Vector3;
 }
 
-export interface LabelImage {
-	width: number;
-	height: number;
-	originX: number;
-	originY: number;
-	/** mm per pixel */
+export interface PartLabels {
+	/** mm per voxel side */
 	resolution: number;
-	/** row-major, 0 is empty */
-	labels: Int32Array;
+	/** one per triangle, 0 when no region reached it */
+	triangleLabels: Int32Array;
 	regions: Region[];
 }

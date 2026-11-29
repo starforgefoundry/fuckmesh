@@ -1,8 +1,8 @@
-import type { LabelImage, MeshData, MeshInfo, PlateSplit, RepairResult } from '../mesh/types';
+import type { MeshData, MeshInfo, PartLabels, PlateSplit, RepairResult } from '../mesh/types';
 
 export interface PartSplitterHandle {
-	label(erosionPx: number, minAreaMm2: number): LabelImage;
-	findErosion(expectedParts: number, maxErosionPx: number, minAreaMm2: number): number;
+	label(erosionVoxels: number, minVolumeMm3: number): PartLabels;
+	findErosion(expectedParts: number, maxErosionVoxels: number, minVolumeMm3: number): number;
 	extract(partOfLabel: Int32Array, partCount: number): MeshData[];
 	delete(): void;
 }

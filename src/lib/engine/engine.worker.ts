@@ -1,7 +1,7 @@
 import * as Comlink from 'comlink';
 import createMeshModule, { type PartSplitterHandle } from '../wasm/mesh.js';
 import wasmUrl from '../wasm/mesh.wasm?url';
-import type { LabelImage, MeshData, PlateSplit, RepairResult } from '../mesh/types';
+import type { MeshData, PartLabels, PlateSplit, RepairResult } from '../mesh/types';
 
 const meshModule = createMeshModule({ locateFile: () => wasmUrl });
 const splitters = new Map<string, PartSplitterHandle>();
@@ -48,13 +48,13 @@ const api = {
 		return id;
 	},
 
-	labelParts(id: string, erosionPx: number, minAreaMm2: number): LabelImage {
-		const image = splitter(id).label(erosionPx, minAreaMm2);
-		return Comlink.transfer(image, [image.labels.buffer as ArrayBuffer]);
+	labelParts(id: string, erosionVoxels: number, minVolumeMm3: number): PartLabels {
+		const labels = splitter(id).label(erosionVoxels, minVolumeMm3);
+		return Comlink.transfer(labels, [labels.triangleLabels.buffer as ArrayBuffer]);
 	},
 
-	findErosion(id: string, expectedParts: number, maxErosionPx: number, minAreaMm2: number): number {
-		return splitter(id).findErosion(expectedParts, maxErosionPx, minAreaMm2);
+	findErosion(id: string, expectedParts: number, maxErosionVoxels: number, minVolumeMm3: number): number {
+		return splitter(id).findErosion(expectedParts, maxErosionVoxels, minVolumeMm3);
 	},
 
 	extractParts(id: string, partOfLabel: Int32Array, partCount: number): MeshData[] {

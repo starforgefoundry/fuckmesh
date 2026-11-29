@@ -132,12 +132,33 @@ describe('splitToPlate', () => {
 describe('PartSplitter', () => {
 	const twoParts = () => wasm.indexSoup(concatSoups(boxSoup([0, 0, 0], [40, 40, 5]), boxSoup([45, 0, 0], [85, 40, 5])));
 
-	it('finds separate parts from above', () => {
+	it('finds separate parts side by side', () => {
 		const splitter = new wasm.PartSplitter(twoParts(), 0.5);
-		const image = splitter.label(0, 100);
-		expect(image.regions).toHaveLength(2);
+		const labels = splitter.label(0, 100);
+		expect(labels.regions).toHaveLength(2);
 		const parts = splitter.extract(new Int32Array([-1, 0, 1]), 2);
 		expect(parts.map((p) => p.indices.length / 3)).toEqual([12, 12]);
+		splitter.delete();
+	});
+
+	it('finds parts stacked above each other', () => {
+		const stacked = wasm.indexSoup(concatSoups(boxSoup([0, 0, 0], [40, 40, 5]), boxSoup([0, 0, 10], [40, 40, 15])));
+		const splitter = new wasm.PartSplitter(stacked, 0.5);
+		const labels = splitter.label(0, 100);
+		expect(labels.regions).toHaveLength(2);
+		expect([...labels.triangleLabels.subarray(0, 12)].every((l) => l === labels.triangleLabels[0])).toBe(true);
+		expect(labels.triangleLabels[12]).not.toBe(labels.triangleLabels[0]);
+		const parts = splitter.extract(new Int32Array([-1, 0, 1]), 2);
+		for (const part of parts) expect(wasm.inspect(part).volume).toBeCloseTo(8000);
+		splitter.delete();
+	});
+
+	it('gives every triangle a part, even in regions under the minimum volume', () => {
+		const withSpeck = wasm.indexSoup(concatSoups(boxSoup([0, 0, 0], [40, 40, 5]), boxSoup([0, 0, 10], [1, 1, 11])));
+		const splitter = new wasm.PartSplitter(withSpeck, 0.5);
+		const labels = splitter.label(0, 100);
+		expect(labels.regions).toHaveLength(1);
+		expect(labels.triangleLabels.every((l) => l === labels.regions[0].label)).toBe(true);
 		splitter.delete();
 	});
 

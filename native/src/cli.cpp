@@ -20,9 +20,9 @@ using fuckmesh::IndexedMesh;
 constexpr std::size_t STL_HEADER_BYTES = 80;
 constexpr std::size_t STL_FACET_BYTES  = 50;
 constexpr std::size_t NORMAL_FLOATS    = 3;
-constexpr double      DEFAULT_RESOLUTION_MM = 0.5;
-constexpr double      DEFAULT_MIN_AREA_MM2  = 500.;
-constexpr int         MAX_EROSION_PX        = 60;
+constexpr double      DEFAULT_RESOLUTION_MM  = 0.5;
+constexpr double      DEFAULT_MIN_VOLUME_MM3 = 1000.;
+constexpr int         MAX_EROSION_VOXELS     = 60;
 
 std::vector<float> read_soup(const std::string &path)
 {
@@ -127,22 +127,23 @@ int run_parts(const std::string &in, const std::filesystem::path &out_dir, std::
 {
     const auto start = std::chrono::steady_clock::now();
     fuckmesh::PartSplitter splitter(read_stl(in), DEFAULT_RESOLUTION_MM);
-    const int erosion = splitter.find_erosion(expected, MAX_EROSION_PX, DEFAULT_MIN_AREA_MM2);
+    const int erosion = splitter.find_erosion(expected, MAX_EROSION_VOXELS, DEFAULT_MIN_VOLUME_MM3);
     if (erosion < 0) {
         std::cerr << "no erosion gives " << expected << " parts\n";
         return 1;
     }
-    const fuckmesh::LabelImage image = splitter.label(erosion, DEFAULT_MIN_AREA_MM2);
-    std::vector<int32_t> part_of_label(image.regions.size() + 1, -1);
-    for (std::size_t i = 0; i < image.regions.size(); ++i)
-        part_of_label[std::size_t(image.regions[i].label)] = int32_t(i);
-    const std::vector<IndexedMesh> parts = splitter.extract(part_of_label, int(image.regions.size()));
-    std::cout << in << ": erosion " << erosion << " px, " << parts.size() << " parts in " << elapsed_ms(start) << " ms\n";
+    const fuckmesh::PartLabels labels = splitter.label(erosion, DEFAULT_MIN_VOLUME_MM3);
+    std::vector<int32_t> part_of_label(labels.regions.size() + 1, -1);
+    for (std::size_t i = 0; i < labels.regions.size(); ++i)
+        part_of_label[std::size_t(labels.regions[i].label)] = int32_t(i);
+    const std::vector<IndexedMesh> parts = splitter.extract(part_of_label, int(labels.regions.size()));
+    std::cout << in << ": erosion " << erosion << " voxels of " << labels.resolution << " mm, " << parts.size() << " parts in " << elapsed_ms(start) << " ms\n";
     std::filesystem::create_directories(out_dir);
     std::size_t total = 0;
     for (std::size_t i = 0; i < parts.size(); ++i) {
         total += parts[i].triangle_count();
-        std::cout << "  part " << i << " at (" << image.regions[i].centroid_x << ", " << image.regions[i].centroid_y << "): " << describe(parts[i]) << "\n";
+        const auto &c = labels.regions[i].centroid;
+        std::cout << "  part " << i << " at (" << c[0] << ", " << c[1] << ", " << c[2] << "): " << describe(parts[i]) << "\n";
         write_stl(out_dir / ("part" + std::to_string(i) + ".stl"), parts[i]);
     }
     std::cout << "  " << total << " triangles assigned\n";
