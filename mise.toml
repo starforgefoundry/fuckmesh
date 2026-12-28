@@ -1,4 +1,5 @@
 [tools]
+go = "1.27.5"
 python = "3.13"
 node = "24"
 pnpm = "11"
@@ -21,6 +22,15 @@ depends = ["native:deps"]
 run = [
   "cmake -S native -B native/build/cli -G Ninja -DCMAKE_BUILD_TYPE=Release",
   "cmake --build native/build/cli",
+]
+
+[tasks."native:mcp"]
+description = "Build the MCP server next to the native CLI"
+depends = ["native:cli"]
+dir = "mcp"
+run = [
+  "FUCKMESH=../native/build/cli/fuckmesh go test ./...",
+  "go build -o ../native/build/cli/fuckmesh-mcp .",
 ]
 
 [tasks."native:wasm"]

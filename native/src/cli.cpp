@@ -90,6 +90,12 @@ long long elapsed_ms(std::chrono::steady_clock::time_point start)
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 }
 
+int run_inspect(const std::string &in)
+{
+    std::cout << in << ": " << describe(read_stl(in)) << "\n";
+    return 0;
+}
+
 int run_repair(const std::string &in, const std::string &out)
 {
     const IndexedMesh mesh = read_stl(in);
@@ -155,13 +161,15 @@ int run_parts(const std::string &in, const std::filesystem::path &out_dir, std::
 int main(int argc, char **argv)
 {
     const std::vector<std::string> args(argv + 1, argv + argc);
+    if (args.size() == 2 && args[0] == "inspect")
+        return run_inspect(args[1]);
     if (args.size() == 3 && args[0] == "repair")
         return run_repair(args[1], args[2]);
     if (args.size() == 5 && args[0] == "plate")
         return run_plate(args[1], args[2], std::stod(args[3]), std::stod(args[4]));
     if (args.size() == 4 && args[0] == "parts")
         return run_parts(args[1], args[2], std::stoul(args[3]));
-    std::cerr << "usage:\n  fuckmesh repair <in.stl> <out.stl>\n  fuckmesh plate <in.stl> <out-dir> <max-x-mm> <max-y-mm>\n"
+    std::cerr << "usage:\n  fuckmesh inspect <in.stl>\n  fuckmesh repair <in.stl> <out.stl>\n  fuckmesh plate <in.stl> <out-dir> <max-x-mm> <max-y-mm>\n"
                  "  fuckmesh parts <in.stl> <out-dir> <expected-count>\n";
     return 2;
 }
